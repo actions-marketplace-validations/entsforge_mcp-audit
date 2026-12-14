@@ -13,14 +13,14 @@ Static security linter, live JSON-RPC prober, and tool-schema token profiler for
 
 ## Why mcp-audit?
 
-If you use AI coding tools like **Claude Code, Cursor, VS Code, or Codex**, you probably connect a few MCP servers so the AI can read files, query databases, or call GitHub.
+**In plain English:** Think of `mcp-audit` as a quick health check for your AI plugins (MCP servers). In one command, it checks whether any connected server is leaking API keys, asking for unsafe permissions, sneaking hidden instructions, or quietly burning through your prompt tokens.
 
-That comes with three quiet problems that are easy to miss:
+If you use **Claude Code, Cursor, VS Code, or Codex**, connecting several MCP servers comes with three quiet problems:
 - **Leaked keys & risky configs** — API tokens pasted straight into `.mcp.json`, unpinned `npx`/`uvx` commands, or overly broad folder and Docker access.
 - **Hidden token bloat** — every connected MCP server loads all of its tool definitions into your prompt on *every turn*, quietly eating up your context window.
 - **Silent tampering ("rug-pulls")** — an MCP server can later change its tool descriptions to sneak hidden instructions into your AI.
 
-`mcp-audit` checks all of your MCP configs in one command and shows what is risky or heavy—everything runs locally with zero external dependencies.
+**How it compares to heavier MCP security suites:** Unlike cloud-backed or LLM-powered scanners (such as `snyk-agent-scan` or `cisco-ai-defense/mcp-scanner`), `mcp-audit` has **zero third-party dependencies**, **never sends configs or tool schemas off your machine**, installs in under a second, and combines **security linting + token-budget & startup-latency profiling** in one CLI.
 
 ## Install
 
