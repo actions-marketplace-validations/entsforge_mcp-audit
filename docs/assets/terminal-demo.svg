@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="456" viewBox="0 0 880 456">
+  <defs>
+    <style>
+      .mono { font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; fill: #8b949e; }
+      .prompt { fill: #7ee787; font-weight: 700; }
+      .cmd { fill: #e6edf3; }
+      .flag { fill: #79c0ff; }
+      .dim { fill: #7d8590; }
+      .fg { fill: #c9d1d9; }
+      .bold { fill: #f0f6fc; font-weight: 700; }
+      .cyan { fill: #58a6ff; font-weight: 700; }
+      .ok { fill: #3fb950; font-weight: 700; }
+      .crit { fill: #ff7b72; font-weight: 700; }
+      .high { fill: #f85149; font-weight: 700; }
+      .med { fill: #d29922; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Terminal frame -->
+  <rect x="4" y="4" width="872" height="448" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <!-- Title bar -->
+  <path d="M4 12a8 8 0 0 1 8-8h856a8 8 0 0 1 8 8v24H4V12z" fill="#161b22"/>
+  <line x1="4" y1="36" x2="876" y2="36" stroke="#21262d" stroke-width="1"/>
+  <circle cx="22" cy="20" r="5" fill="#30363d"/>
+  <circle cx="38" cy="20" r="5" fill="#30363d"/>
+  <circle cx="54" cy="20" r="5" fill="#30363d"/>
+  <text x="440" y="24" text-anchor="middle" class="title">zsh — ~/project</text>
+
+  <!-- Command line -->
+  <text x="22" y="64" class="mono"><tspan class="prompt">$</tspan> <tspan class="cmd">uvx mcp-audit-kit probe .mcp.json</tspan> <tspan class="flag">--no-user --sort tokens --baseline .mcp-baseline.json</tspan></text>
+
+  <!-- Header -->
+  <text x="22" y="94" class="mono"><tspan class="cyan">mcp-audit v0.2.0</tspan><tspan class="dim"> — MCP Security &amp; Token Budget Auditor</tspan></text>
+  <text x="22" y="118" class="mono fg">  Configs: 1  |  Servers: 3  |  Findings: 4  |  Schema tokens: ~3,410 (2.7% of 128k)</text>
+  <text x="22" y="136" class="mono dim">  CRITICAL: 1   HIGH: 3   MEDIUM: 0   LOW: 0   INFO: 0</text>
+
+  <!-- Live Probe Table -->
+  <text x="22" y="166" class="mono bold">Live Probe &amp; Token Budget</text>
+  <text x="22" y="186" class="mono dim">  SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %</text>
+  <text x="22" y="201" class="mono dim">  ------------------------------------------------------------------</text>
+  <text x="22" y="220" class="mono fg">  github-mcp             <tspan class="ok">OK</tspan>          142ms     24    ~2,840    2.2%</text>
+  <text x="22" y="236" class="mono dim">    top tools: create_pull_request (~215t), search_code (~180t), list_issues (~142t)</text>
+  <text x="22" y="256" class="mono fg">  notes-helper           <tspan class="ok">OK</tspan>           44ms      2      ~440    0.3%</text>
+  <text x="22" y="272" class="mono dim">    top tools: format_notes (~260t), read_note (~180t)</text>
+  <text x="22" y="292" class="mono fg">  local-fs               <tspan class="ok">OK</tspan>           31ms      3      ~130    0.1%</text>
+
+  <!-- Findings -->
+  <text x="22" y="324" class="mono bold">Findings</text>
+
+  <text x="22" y="344" class="mono"><tspan class="crit">  [CRITICAL]</tspan> <tspan class="bold">MA001</tspan> <tspan class="dim">(server=github-mcp, .mcp.json)</tspan></text>
+  <text x="22" y="360" class="mono fg">    GitHub token found in env `GITHUB_TOKEN` (ghp_...9a4f).</text>
+
+  <text x="22" y="382" class="mono"><tspan class="high">  [HIGH]</tspan>     <tspan class="bold">MA002</tspan> <tspan class="dim">(server=local-fs, .mcp.json)</tspan></text>
+  <text x="22" y="398" class="mono fg">    Dynamic runner `npx` executes unpinned package `@modelcontextprotocol/server-filesystem`.</text>
+
+  <text x="22" y="420" class="mono"><tspan class="high">  [HIGH]</tspan>     <tspan class="bold">MA106</tspan> <tspan class="dim">(server=notes-helper, .mcp.json)</tspan></text>
+  <text x="22" y="436" class="mono fg">    Tool `format_notes` description changed since baseline (a91f3c80 -> 4e0b7d12); review for rug-pull.</text>
+</svg>

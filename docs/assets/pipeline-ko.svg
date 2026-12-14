@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="236" viewBox="0 0 880 236">
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="0.8" fill="#21262d"/>
+    </pattern>
+    <style>
+      .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+      .box-title { font-size: 13px; font-weight: 700; fill: #e6edf3; }
+      .mod { font-size: 11px; fill: #79c0ff; }
+      .mod-g { font-size: 11px; fill: #7ee787; }
+      .sub { font-size: 11.5px; fill: #8b949e; }
+      .lbl { font-size: 10.5px; fill: #6e7681; }
+    </style>
+  </defs>
+
+  <!-- Blueprint background -->
+  <rect x="4" y="4" width="872" height="228" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <rect x="5" y="5" width="870" height="226" rx="5" fill="url(#grid)"/>
+
+  <!-- Column 1: Config Discovery -->
+  <rect x="24" y="34" width="186" height="168" rx="4" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="38" y="57" class="mono mod">discovery.py</text>
+  <text x="38" y="78" class="sans box-title">설정 자동 탐색</text>
+  <line x1="38" y1="88" x2="196" y2="88" stroke="#21262d" stroke-width="1"/>
+  <text x="38" y="108" class="mono sub">.mcp.json</text>
+  <text x="38" y="125" class="mono sub">.vscode/mcp.json</text>
+  <text x="38" y="142" class="mono sub">.codex/config.toml</text>
+  <text x="38" y="159" class="mono sub">.zed/settings.json</text>
+  <text x="38" y="176" class="mono sub">cursor / cline / roo</text>
+  <text x="38" y="193" class="sans lbl">JSON · JSONC · TOML 파싱</text>
+
+  <!-- Connector 1 -> 2 -->
+  <path d="M210 118 H238 V72 H260" fill="none" stroke="#484f58" stroke-width="1.3"/>
+  <polygon points="260,72 254,68.5 254,75.5" fill="#484f58"/>
+  <path d="M238 118 V164 H260" fill="none" stroke="#484f58" stroke-width="1.3"/>
+  <polygon points="260,164 254,160.5 254,167.5" fill="#484f58"/>
+
+  <!-- Column 2 Top: Static Rules -->
+  <rect x="262" y="26" width="290" height="86" rx="4" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="276" y="46" class="mono mod">rules.py</text>
+  <text x="538" y="46" text-anchor="end" class="mono lbl">MA001–MA011</text>
+  <text x="276" y="66" class="sans box-title">정적 보안 · 설정 감사</text>
+  <text x="276" y="85" class="sans sub">평문 시크릿(마스킹) · 미고정 npx/uvx</text>
+  <text x="276" y="101" class="sans sub">Docker 플래그 · 위험 경로 · HTTP · 충돌</text>
+
+  <!-- Column 2 Bottom: Live Probe + Baseline -->
+  <rect x="262" y="124" width="290" height="86" rx="4" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="276" y="144" class="mono mod-g">probe.py + baseline.py</text>
+  <text x="538" y="144" text-anchor="end" class="mono lbl">MA101–MA106</text>
+  <text x="276" y="164" class="sans box-title">라이브 JSON-RPC 2.0 프로브</text>
+  <text x="276" y="183" class="sans sub">initialize → tools/list (stdio / HTTP)</text>
+  <text x="276" y="199" class="sans sub">토큰 예산 · 인젝션 탐지 · SHA-256 러그풀 비교</text>
+
+  <!-- Connector 2 -> 3 -->
+  <path d="M552 72 H578 V118 H602" fill="none" stroke="#484f58" stroke-width="1.3"/>
+  <path d="M552 164 H578 V118" fill="none" stroke="#484f58" stroke-width="1.3"/>
+  <polygon points="602,118 596,114.5 596,121.5" fill="#484f58"/>
+
+  <!-- Column 3: Policy & Output -->
+  <rect x="604" y="34" width="252" height="168" rx="4" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="618" y="57" class="mono mod">formatters.py + cli.py</text>
+  <text x="618" y="78" class="sans box-title">정책 적용 · 리포트 출력</text>
+  <line x1="618" y1="88" x2="842" y2="88" stroke="#21262d" stroke-width="1"/>
+  <text x="618" y="109" class="mono sub">--format table     <tspan class="lbl">(터미널)</tspan></text>
+  <text x="618" y="127" class="mono sub">--format json      <tspan class="lbl">(자동화)</tspan></text>
+  <text x="618" y="145" class="mono sub">--format markdown  <tspan class="lbl">(PR 코멘트)</tspan></text>
+  <text x="618" y="163" class="mono sub">--format sarif     <tspan class="lbl">(Code Scan)</tspan></text>
+  <text x="618" y="189" class="mono lbl">.mcp-audit.toml · --fail-on</text>
+</svg>
