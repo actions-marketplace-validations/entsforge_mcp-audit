@@ -1,3 +1,7 @@
+<p align="right">
+  <strong>English</strong> | <a href="README.ko.md">한국어</a>
+</p>
+
 # mcp-audit
 
 **Zero-dependency security auditor, config linter, and context-token budget profiler for Model Context Protocol (MCP) servers.**
