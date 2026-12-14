@@ -242,7 +242,7 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
 
 
 DEFAULT_POLICY_TEMPLATE = """# mcp-audit policy configuration
-# See https://github.com/xsyahn-prog/mcp-audit for full documentation.
+# See https://github.com/entsforge/mcp-audit for full documentation.
 
 # Rule IDs to ignore (e.g. ["MA010"])
 ignore_rules = []

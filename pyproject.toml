@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 authors = [
-    { name = "xsyahn-prog" },
+    { name = "entsforge" },
 ]
 keywords = [
     "mcp",
@@ -41,10 +41,10 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/xsyahn-prog/mcp-audit"
-Repository = "https://github.com/xsyahn-prog/mcp-audit"
-Issues = "https://github.com/xsyahn-prog/mcp-audit/issues"
-Changelog = "https://github.com/xsyahn-prog/mcp-audit/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/entsforge/mcp-audit"
+Repository = "https://github.com/entsforge/mcp-audit"
+Issues = "https://github.com/entsforge/mcp-audit/issues"
+Changelog = "https://github.com/entsforge/mcp-audit/blob/main/CHANGELOG.md"
 
 [project.scripts]
 mcp-audit = "mcp_audit.cli:main"

@@ -154,7 +154,7 @@ Add `mcp-audit` to `.pre-commit-config.yaml` to block leaked secrets or unsafe M
 
 ```yaml
 repos:
-  - repo: https://github.com/xsyahn-prog/mcp-audit
+  - repo: https://github.com/entsforge/mcp-audit
     rev: v0.1.0
     hooks:
       - id: mcp-audit
@@ -189,7 +189,7 @@ jobs:
 ## Development
 
 ```bash
-git clone https://github.com/xsyahn-prog/mcp-audit.git
+git clone https://github.com/entsforge/mcp-audit.git
 cd mcp-audit
 uv sync --dev
 uv run pytest

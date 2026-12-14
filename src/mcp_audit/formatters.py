@@ -285,7 +285,7 @@ def format_sarif(report: AuditReport) -> str:
                     "driver": {
                         "name": "mcp-audit",
                         "version": __version__,
-                        "informationUri": "https://github.com/xsyahn-prog/mcp-audit",
+                        "informationUri": "https://github.com/entsforge/mcp-audit",
                         "rules": rules,
                     }
                 },
