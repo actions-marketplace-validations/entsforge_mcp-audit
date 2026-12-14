@@ -3,6 +3,7 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -19,6 +20,7 @@ jobs:
 
   pypi-publish:
     needs: [build]
+    if: github.event_name == 'workflow_dispatch' || vars.PYPI_TRUSTED_PUBLISHING == 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
