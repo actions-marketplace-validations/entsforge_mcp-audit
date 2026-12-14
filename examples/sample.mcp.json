@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "filesystem-risky": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/"],
+      "env": {
+        "OPENAI_API_KEY": "sk-proj-EXAMPLE0000000000000000000000000000"
+      }
+    },
+    "remote-insecure": {
+      "url": "http://mcp.internal-example.invalid/mcp",
+      "headers": {
+        "Authorization": "Bearer ${REMOTE_MCP_TOKEN}"
+      }
+    },
+    "demo-clean": {
+      "command": "python",
+      "args": ["./mock_mcp_server.py", "clean"]
+    },
+    "demo-poisoned": {
+      "command": "python",
+      "args": ["./mock_mcp_server.py", "poisoned"]
+    }
+  }
+}
