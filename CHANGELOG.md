@@ -5,6 +5,14 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-15
+
+### Added
+- Compact summary-only table output via `-q` / `--quiet` on `scan` and `probe` (#6, #9 by @Furox-Art).
+
+### Changed
+- Updated `README.md` and `README.ko.md` with hero banner, horizontal architecture blueprint, plain-language overview, and PyPI-compatible absolute image URLs.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

@@ -42,8 +42,8 @@ pip install mcp-audit-kit
 # 워크스페이스 + 내 PC에 설치된 AI 클라이언트들의 MCP 설정 전체 스캔
 mcp-audit scan
 
-# 특정 설정 파일만 검사 (CI / pre-commit 용도)
-mcp-audit scan .mcp.json --no-user --fail-on high
+# 특정 설정 파일만 검사 (CI / pre-commit 용도; -q 붙이면 요약만 출력)
+mcp-audit scan .mcp.json --no-user --fail-on high -q
 
 # 실제 MCP 서버에 연결해 토큰 소모순 정렬 + 베이스라인 스냅샷 저장
 mcp-audit probe .mcp.json --no-user --sort tokens --save-baseline .mcp-baseline.json

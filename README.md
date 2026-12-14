@@ -1,13 +1,13 @@
 <p align="right">
-  <strong>English</strong> | <a href="README.ko.md">한국어</a>
+  <strong>English</strong> | <a href="https://github.com/entsforge/mcp-audit/blob/main/README.ko.md">한국어</a>
 </p>
 
-![mcp-audit](docs/assets/social-preview.png)
+![mcp-audit](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/social-preview.png)
 
 [![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/entsforge/mcp-audit/blob/main/LICENSE)
 
 Static security linter, live JSON-RPC prober, and tool-schema token profiler for Model Context Protocol (MCP) servers. Zero runtime dependencies (Python 3.11+ stdlib only).
 
@@ -42,8 +42,8 @@ pip install mcp-audit-kit
 # Scan workspace + user MCP configs across installed AI clients
 mcp-audit scan
 
-# Audit a single file in CI (fail on HIGH or CRITICAL)
-mcp-audit scan .mcp.json --no-user --fail-on high
+# Audit a single file in CI (fail on HIGH or CRITICAL; add -q for summary-only output)
+mcp-audit scan .mcp.json --no-user --fail-on high -q
 
 # Live-probe servers, rank by token footprint, and save a schema baseline
 mcp-audit probe .mcp.json --no-user --sort tokens --save-baseline .mcp-baseline.json
@@ -86,7 +86,7 @@ Findings
 
 ## Architecture
 
-![mcp-audit pipeline](docs/assets/pipeline-en.svg)
+![mcp-audit pipeline](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/pipeline-en.svg)
 
 `mcp-audit` never logs raw secrets—detected credentials are redacted (`ghp_...9a4f`) in all terminal, JSON, Markdown, and SARIF outputs.
 
@@ -96,28 +96,28 @@ Findings
 
 | ID | Severity | Description |
 | --- | :---: | --- |
-| `MA001` | ![CRITICAL](docs/assets/badges/critical.svg) | Hardcoded API key, bearer token, credentialed URL, or secret in `env`, `headers`, or `args` |
-| `MA002` | ![HIGH](docs/assets/badges/high.svg) | Unpinned `npx`, `uvx`, `bunx`, or `pnpx` package (missing exact version or `@latest`) |
-| `MA003` | ![HIGH](docs/assets/badges/high.svg) | Broad or sensitive host path argument (`/`, `C:\`, `~`, `~/.ssh`, `~/.aws`, `/etc`) |
-| `MA004` | ![HIGH](docs/assets/badges/high.svg) | Remote MCP server using cleartext `http://` on a non-loopback host |
-| `MA011` | ![HIGH](docs/assets/badges/high.svg) | Risky Docker/Podman flags (`--privileged`, `--network=host`, `--pid=host`, `docker.sock`, root mounts) |
-| `MA005` | ![MEDIUM](docs/assets/badges/medium.svg) | Stdio executable missing from `PATH` or local script path does not exist |
-| `MA006` | ![MEDIUM](docs/assets/badges/medium.svg) | Shell wrapper invocation (`sh -c`, `bash -c`, `cmd /c`, `powershell -c`) |
-| `MA007` | ![MEDIUM](docs/assets/badges/medium.svg) | Duplicate server name with conflicting configurations across files |
-| `MA008` | ![MEDIUM](docs/assets/badges/medium.svg) | Inline credentials in workspace-scoped config at risk of being committed |
-| `MA009` | ![LOW](docs/assets/badges/low.svg) | Parse error or server missing both `command` and `url` |
-| `MA010` | ![LOW](docs/assets/badges/low.svg) | `${VAR}` referenced in `env` or `headers` is unset in the current shell |
+| `MA001` | ![CRITICAL](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/critical.svg) | Hardcoded API key, bearer token, credentialed URL, or secret in `env`, `headers`, or `args` |
+| `MA002` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Unpinned `npx`, `uvx`, `bunx`, or `pnpx` package (missing exact version or `@latest`) |
+| `MA003` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Broad or sensitive host path argument (`/`, `C:\`, `~`, `~/.ssh`, `~/.aws`, `/etc`) |
+| `MA004` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Remote MCP server using cleartext `http://` on a non-loopback host |
+| `MA011` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Risky Docker/Podman flags (`--privileged`, `--network=host`, `--pid=host`, `docker.sock`, root mounts) |
+| `MA005` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Stdio executable missing from `PATH` or local script path does not exist |
+| `MA006` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Shell wrapper invocation (`sh -c`, `bash -c`, `cmd /c`, `powershell -c`) |
+| `MA007` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Duplicate server name with conflicting configurations across files |
+| `MA008` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Inline credentials in workspace-scoped config at risk of being committed |
+| `MA009` | ![LOW](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/low.svg) | Parse error or server missing both `command` and `url` |
+| `MA010` | ![LOW](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/low.svg) | `${VAR}` referenced in `env` or `headers` is unset in the current shell |
 
 ### Live probe checks (`probe` / `scan --probe`)
 
 | ID | Severity | Description |
 | --- | :---: | --- |
-| `MA101` | ![HIGH](docs/assets/badges/high.svg) | Prompt-injection or tool-poisoning pattern in tool descriptions/schemas |
-| `MA105` | ![HIGH](docs/assets/badges/high.svg) | Server failed to start, timed out, or returned invalid JSON-RPC |
-| `MA106` | ![HIGH](docs/assets/badges/high.svg) | Tool added or description/schema mutated compared to `--baseline` snapshot |
-| `MA102` | ![MEDIUM](docs/assets/badges/medium.svg) | Per-server (`3,000`) or total (`12,000`) tool-schema token budget exceeded |
-| `MA103` | ![MEDIUM](docs/assets/badges/medium.svg) | Single server exposes too many tools (default limit: `25`) |
-| `MA104` | ![MEDIUM](docs/assets/badges/medium.svg) | Handshake (`initialize` + `tools/list`) latency exceeded budget (`3000ms`) |
+| `MA101` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Prompt-injection or tool-poisoning pattern in tool descriptions/schemas |
+| `MA105` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Server failed to start, timed out, or returned invalid JSON-RPC |
+| `MA106` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Tool added or description/schema mutated compared to `--baseline` snapshot |
+| `MA102` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Per-server (`3,000`) or total (`12,000`) tool-schema token budget exceeded |
+| `MA103` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Single server exposes too many tools (default limit: `25`) |
+| `MA104` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Handshake (`initialize` + `tools/list`) latency exceeded budget (`3000ms`) |
 
 ## Supported Clients
 
@@ -194,4 +194,4 @@ uv run ruff check src tests
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/entsforge/mcp-audit/blob/main/LICENSE)
