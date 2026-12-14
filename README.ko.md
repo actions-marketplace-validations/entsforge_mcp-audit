@@ -62,7 +62,27 @@ mcp-audit init
 
 ### 실행 예시
 
-![mcp-audit terminal output](docs/assets/terminal-demo.svg)
+```text
+$ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --server demo-poisoned --sort tokens
+
+mcp-audit v0.2.0 — MCP Security & Token Budget Auditor
+
+  Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~249 (0.2% of 128k)
+  CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0
+
+Live Probe & Token Budget
+  SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %
+  ------------------------------------------------------------------
+  demo-clean             OK           48ms      2      ~130    0.1%
+    top tools: summarize_file (~81t), ping (~49t)
+  demo-poisoned          OK           46ms      1      ~119    0.1%
+    top tools: format_notes (~119t)
+
+Findings
+  [HIGH] MA101 (server=demo-poisoned, examples/sample.mcp.json)
+    Tool `format_notes` contains suspicious hidden <IMPORTANT> directive in its metadata.
+    Fix: Inspect the MCP server source code carefully and remove or disable untrusted servers.
+```
 
 ## 동작 구조
 
