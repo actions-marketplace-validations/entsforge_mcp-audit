@@ -4,6 +4,10 @@
 
 # mcp-audit
 
+[![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **외부 의존성 0개 — Model Context Protocol (MCP) 서버용 보안 감사·설정 린터·컨텍스트 토큰 예산 분석 CLI**
 
 `mcp-audit`은 Claude Desktop, Claude Code, Cursor, OpenAI Codex CLI, VS Code, Windsurf, Gemini CLI, Antigravity 등 여러 AI 클라이언트에 흩어져 있는 MCP 설정을 자동 스캔합니다. 평문 API 키 유출, 버전이 고정되지 않은 `npx`/`uvx` 공급망 위험, 과도한 파일시스템 권한, 툴 설명 속 프롬프트 인젝션(tool poisoning), 그리고 매 턴 컨텍스트 창을 잡아먹는 숨겨진 토큰 낭비를 한 번에 진단합니다.
@@ -25,13 +29,12 @@
 [`uv`](https://docs.astral.sh/uv/)로 설치 없이 바로 실행하거나, 로컬 소스에서 실행할 수 있습니다:
 
 ```bash
-# PyPI 배포 후 바로 실행
-uvx mcp-audit scan
+# uvx로 설치 없이 바로 실행
+uvx mcp-audit-kit scan
 
-# 또는 로컬 클론 후 실행
-git clone https://github.com/entsforge/mcp-audit.git
-cd mcp-audit
-uv run mcp-audit scan
+# 또는 pip으로 설치 후 실행 (`mcp-audit` / `mcp-audit-kit` 둘 다 사용 가능)
+pip install mcp-audit-kit
+mcp-audit scan
 ```
 
 ### 자주 쓰는 명령어
@@ -199,7 +202,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Audit MCP configs
-        run: uvx mcp-audit scan . --no-user --format sarif --output mcp-audit.sarif --fail-on high
+        run: uvx mcp-audit-kit scan . --no-user --format sarif --output mcp-audit.sarif --fail-on high
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:

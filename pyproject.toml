@@ -3,7 +3,7 @@ requires = ["hatchling>=1.24.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mcp-audit"
+name = "mcp-audit-kit"
 version = "0.2.0"
 description = "Security auditor, config linter, and context-token budget profiler for Model Context Protocol (MCP) servers."
 readme = "README.md"
@@ -47,6 +47,7 @@ Issues = "https://github.com/entsforge/mcp-audit/issues"
 Changelog = "https://github.com/entsforge/mcp-audit/blob/main/CHANGELOG.md"
 
 [project.scripts]
+mcp-audit-kit = "mcp_audit.cli:main"
 mcp-audit = "mcp_audit.cli:main"
 
 [dependency-groups]

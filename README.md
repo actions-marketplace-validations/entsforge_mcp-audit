@@ -4,6 +4,10 @@
 
 # mcp-audit
 
+[![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Zero-dependency security auditor, config linter, and context-token budget profiler for Model Context Protocol (MCP) servers.**
 
 `mcp-audit` scans MCP configurations across Claude Desktop, Claude Code, Cursor, OpenAI Codex CLI, VS Code, Windsurf, Gemini CLI, and Antigravity to catch leaked credentials, unpinned supply-chain runners (`npx`/`uvx`), overly broad filesystem roots, tool-poisoning prompt injections, and hidden context-window bloat.
@@ -25,13 +29,13 @@
 Run without installing (using [`uv`](https://docs.astral.sh/uv/)):
 
 ```bash
-uvx mcp-audit scan
+uvx mcp-audit-kit scan
 ```
 
 Or install with `pip` / `uv`:
 
 ```bash
-pip install mcp-audit
+pip install mcp-audit-kit
 ```
 
 ### Common Commands
@@ -189,7 +193,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Audit MCP configs
-        run: uvx mcp-audit scan . --no-user --format sarif --output mcp-audit.sarif --fail-on high
+        run: uvx mcp-audit-kit scan . --no-user --format sarif --output mcp-audit.sarif --fail-on high
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
