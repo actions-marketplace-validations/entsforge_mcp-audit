@@ -11,7 +11,7 @@
 
 MCP(Model Context Protocol) 서버 설정의 보안 취약점을 정적 검사하고, 실제 JSON-RPC 2.0 핸드셰이크로 응답 지연·툴 스키마 토큰 점유율·러그풀 변조를 측정하는 CLI입니다. 외부 런타임 의존성 없이 Python 3.11+ 표준 라이브러리만으로 동작합니다.
 
-## 이게 뭔가요?
+## 왜 필요한가요?
 
 **Claude Code, Cursor, VS Code, Codex** 같은 AI 코딩 도구를 쓰다 보면 파일 읽기, DB 조회, GitHub 연동 등을 위해 MCP 서버를 여러 개 연결하게 됩니다.
 

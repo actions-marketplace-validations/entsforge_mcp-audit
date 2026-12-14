@@ -11,7 +11,7 @@
 
 Static security linter, live JSON-RPC prober, and tool-schema token profiler for Model Context Protocol (MCP) servers. Zero runtime dependencies (Python 3.11+ stdlib only).
 
-## What is this?
+## Why mcp-audit?
 
 If you use AI coding tools like **Claude Code, Cursor, VS Code, or Codex**, you probably connect a few MCP servers so the AI can read files, query databases, or call GitHub.
 
