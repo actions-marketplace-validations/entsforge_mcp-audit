@@ -2,40 +2,36 @@
   <strong>English</strong> | <a href="README.ko.md">한국어</a>
 </p>
 
-# mcp-audit
+<div align="center">
 
-[![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
-[![PyPI version](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+# mcp-audit
 
 **Zero-dependency security auditor, config linter, and context-token budget profiler for Model Context Protocol (MCP) servers.**
 
-`mcp-audit` scans MCP configurations across Claude Desktop, Claude Code, Cursor, OpenAI Codex CLI, VS Code, Windsurf, Gemini CLI, and Antigravity to catch leaked credentials, unpinned supply-chain runners (`npx`/`uvx`), overly broad filesystem roots, tool-poisoning prompt injections, and hidden context-window bloat.
+[![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
----
+</div>
 
-## Why `mcp-audit`?
-
-- **Zero runtime dependencies** — pure Python 3.11+ standard library; installs in under a second with `uvx` or `pip`.
-- **Multi-client config discovery** — parses standard `mcpServers` JSON, VS Code JSONC (`servers` + comments), and OpenAI Codex `config.toml`.
-- **Secret & supply-chain checks** — detects hardcoded API keys (with automatic redaction so CI logs never leak secrets), unpinned `npx`/`uvx` commands, cleartext remote HTTP endpoints, broad host paths (`/`, `~/.ssh`), and conflicting server definitions.
-- **Live MCP JSON-RPC 2.0 prober** — optionally runs `initialize` + `tools/list` over stdio or Streamable HTTP to measure handshake latency, estimate **per-server and total tool-schema token budget**, and scan tool descriptions for prompt-injection / tool-poisoning patterns.
-- **CI-ready outputs** — terminal table, JSON, GitHub-flavored Markdown, and **SARIF 2.1.0** for GitHub Code Scanning.
+`mcp-audit` scans MCP configurations across Claude Desktop, Claude Code, Cursor, OpenAI Codex CLI, VS Code, Windsurf, Gemini CLI, Antigravity, Zed, Continue.dev, and Cline/Roo Code to catch leaked credentials, unpinned supply-chain runners (`npx`/`uvx`), risky Docker flags, tool-poisoning prompt injections, silent rug-pull schema mutations, and hidden context-window bloat.
 
 ---
 
 ## Quick Start
 
-Run without installing (using [`uv`](https://docs.astral.sh/uv/)):
+Run instantly without installing (using [`uv`](https://docs.astral.sh/uv/)):
 
 ```bash
 uvx mcp-audit-kit scan
 ```
 
-Or install with `pip` / `uv`:
+Or install permanently with `pip` / `uv` (exposes both `mcp-audit` and `mcp-audit-kit`):
 
 ```bash
 pip install mcp-audit-kit
+mcp-audit scan
 ```
 
 ### Common Commands
@@ -56,28 +52,61 @@ mcp-audit probe examples/sample.mcp.json --no-user --baseline .mcp-audit-baselin
 # 5. Export SARIF 2.1.0 for GitHub Code Scanning
 mcp-audit scan .mcp.json --no-user --format sarif --output mcp-audit.sarif
 
-# 6. List all discovered MCP configs or built-in rules
+# 6. List discovered configs, built-in rules, or generate a starter policy file
 mcp-audit discover
 mcp-audit rules
+mcp-audit init
 ```
 
 ---
 
-## Example Output
+## Architecture
+
+`mcp-audit` runs with **zero third-party runtime dependencies** (pure Python 3.11+ standard library) and combines two independent audit engines:
+
+<p align="center">
+  <img src="docs/assets/architecture-en.svg" alt="mcp-audit Architecture" width="880" />
+</p>
+
+---
+
+## Live MCP Protocol Flow
+
+When running `mcp-audit probe` or `mcp-audit scan --probe`, `mcp-audit` acts as a lightweight JSON-RPC 2.0 client over stdio (NDJSON & `Content-Length`) or Streamable HTTP/SSE:
+
+<p align="center">
+  <img src="docs/assets/protocol-flow-en.svg" alt="Live MCP Protocol Flow" width="880" />
+</p>
+
+---
+
+## Why Token Budget Profiling Matters
+
+Every enabled MCP server injects its full tool names, descriptions, and JSON schemas into your LLM prompt on **every turn**. Connecting just four typical MCP servers can quietly consume thousands of tokens before you type a single word:
+
+<p align="center">
+  <img src="docs/assets/token-budget-en.svg" alt="Illustrative MCP Token Budget" width="880" />
+</p>
+
+Use `mcp-audit probe --sort tokens` to immediately pinpoint your heaviest servers and tools.
+
+---
+
+## Example Terminal Output
 
 ```text
-mcp-audit v0.1.0 — MCP Security & Token Budget Auditor
+mcp-audit v0.2.0 — MCP Security & Token Budget Auditor
 
-  Configs: 1  |  Servers: 4  |  Findings: 6  |  Schema tokens: ~119 (0.1% of 128k)
+  Configs: 1  |  Servers: 4  |  Findings: 6  |  Schema tokens: ~249 (0.2% of 128k)
   CRITICAL: 1   HIGH: 4   MEDIUM: 0   LOW: 1   INFO: 0
 
 Live Probe & Token Budget
   SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %
   ------------------------------------------------------------------
-  demo-clean             OK           48ms      2       ~56    0.0%
-    top tools: summarize_file (~35t), ping (~21t)
-  demo-poisoned          OK           45ms      1       ~63    0.0%
-    top tools: format_notes (~63t)
+  demo-clean             OK           44ms      2      ~130    0.1%
+    top tools: summarize_file (~81t), ping (~49t)
+  demo-poisoned          OK           44ms      1      ~119    0.1%
+    top tools: format_notes (~119t)
 
 Findings
   [CRITICAL] MA001 (server=filesystem-risky, examples/sample.mcp.json)
@@ -90,6 +119,37 @@ Findings
   [HIGH] MA101 (server=demo-poisoned, examples/sample.mcp.json)
     Tool `format_notes` contains suspicious hidden <IMPORTANT> directive in its metadata.
 ```
+
+---
+
+## Built-in Audit Rules
+
+### Static Audit Rules (11)
+
+| Rule | Severity | Check |
+| --- | :---: | --- |
+| `MA001` | ![CRITICAL](docs/assets/badges/critical.svg) | Hardcoded API key, bearer token, credentialed URL, or secret in `env`, `headers`, or `args` (redacted in logs) |
+| `MA002` | ![HIGH](docs/assets/badges/high.svg) | Unpinned dynamic package runner (`npx`, `uvx`, `bunx`, `pnpx`) or `@latest` execution |
+| `MA003` | ![HIGH](docs/assets/badges/high.svg) | Overly broad or sensitive host path (`/`, `C:\`, `~`, `~/.ssh`, `~/.aws`, `/etc`) |
+| `MA004` | ![HIGH](docs/assets/badges/high.svg) | Remote MCP server using unencrypted cleartext `http://` on a non-loopback host |
+| `MA011` | ![HIGH](docs/assets/badges/high.svg) | Risky Docker/Podman container flags (`--privileged`, `--network=host`, `--pid=host`, `docker.sock`, root mounts) |
+| `MA005` | ![MEDIUM](docs/assets/badges/medium.svg) | Stdio executable not found on `PATH` or missing local script file |
+| `MA006` | ![MEDIUM](docs/assets/badges/medium.svg) | Shell wrapper invocation (`sh -c`, `bash -c`, `cmd /c`, `powershell -c`) |
+| `MA007` | ![MEDIUM](docs/assets/badges/medium.svg) | Duplicate MCP server name with conflicting configurations across files |
+| `MA008` | ![MEDIUM](docs/assets/badges/medium.svg) | Workspace-scoped config containing inline credentials at risk of being committed |
+| `MA009` | ![LOW](docs/assets/badges/low.svg) | Malformed config file or server entry missing both `command` and `url` |
+| `MA010` | ![LOW](docs/assets/badges/low.svg) | `${VAR}` reference in `env` or `headers` is unset in the current environment |
+
+### Live Probe Rules (6)
+
+| Rule | Severity | Check |
+| --- | :---: | --- |
+| `MA101` | ![HIGH](docs/assets/badges/high.svg) | Suspicious prompt-injection / tool-poisoning pattern in tool descriptions or schemas |
+| `MA105` | ![HIGH](docs/assets/badges/high.svg) | Live server probe failed, timed out, or returned invalid JSON-RPC |
+| `MA106` | ![HIGH](docs/assets/badges/high.svg) | Tool schema drift / potential rug-pull detected compared to `--baseline` snapshot |
+| `MA102` | ![MEDIUM](docs/assets/badges/medium.svg) | Per-server or total MCP tool-schema token footprint exceeds budget |
+| `MA103` | ![MEDIUM](docs/assets/badges/medium.svg) | Single server exposes excessive tool count (default limit: 25) |
+| `MA104` | ![MEDIUM](docs/assets/badges/medium.svg) | MCP `initialize` + `tools/list` handshake exceeds latency budget (default: 3000ms) |
 
 ---
 
@@ -110,46 +170,9 @@ Findings
 
 ---
 
-## Built-in Rules
-
-### Static Rules (`scan`)
-
-| Rule | Severity | Description |
-| --- | --- | --- |
-| `MA001` | CRITICAL | Hardcoded API key, bearer token, credentialed URL, or secret in `env`, `headers`, or `args` (redacted in output) |
-| `MA002` | HIGH | Unpinned dynamic package runner (`npx`, `uvx`, `bunx`, `pnpx`) without an exact version |
-| `MA003` | HIGH | Overly broad or sensitive host path (`/`, `C:\`, `~`, `~/.ssh`, `~/.aws`, `/etc`) |
-| `MA004` | HIGH | Remote MCP server using cleartext `http://` on a non-loopback host |
-| `MA005` | MEDIUM | Stdio command not found on `PATH` or missing local script file |
-| `MA006` | MEDIUM | Shell wrapper invocation (`sh -c`, `bash -c`, `cmd /c`, `powershell -c`) |
-| `MA007` | MEDIUM | Duplicate MCP server name with conflicting configurations across files |
-| `MA008` | MEDIUM | Workspace-scoped config containing inline credentials at risk of being committed |
-| `MA009` | LOW | Malformed config file or server missing both `command` and `url` |
-| `MA010` | LOW | `${VAR}` reference in `env` or `headers` is unset in the current environment |
-| `MA011` | HIGH | Risky Docker/Podman container flags (`--privileged`, `--network=host`, `--pid=host`, `docker.sock`, host root mounts) |
-
-### Live Probe Rules (`probe` or `scan --probe`)
-
-| Rule | Severity | Description |
-| --- | --- | --- |
-| `MA101` | HIGH | Suspicious prompt-injection / tool-poisoning pattern in tool descriptions or schemas |
-| `MA102` | MEDIUM / HIGH | Per-server or total MCP tool-schema token footprint exceeds budget |
-| `MA103` | MEDIUM | Single server exposes excessive tool count (default limit: 25) |
-| `MA104` | MEDIUM | MCP `initialize` + `tools/list` handshake exceeds latency budget (default: 3000ms) |
-| `MA105` | HIGH | Live server probe failed, timed out, or returned invalid JSON-RPC |
-| `MA106` | HIGH / MEDIUM / LOW | Tool schema drift / potential rug-pull detected compared to `--baseline` snapshot |
-
----
-
 ## Policy Configuration (`.mcp-audit.toml`)
 
-Generate a starter policy file with:
-
-```bash
-mcp-audit init
-```
-
-Or create `.mcp-audit.toml` in your repository root manually:
+Generate a starter policy file with `mcp-audit init`:
 
 ```toml
 ignore_rules = ["MA010"]
@@ -164,21 +187,19 @@ context_window = 128000
 
 ---
 
-## Pre-commit Hook
+## Pre-commit Hook & GitHub Actions (SARIF)
 
-Add `mcp-audit` to `.pre-commit-config.yaml` to block leaked secrets or unsafe MCP configs before they are committed:
+### Pre-commit
 
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: mcp-audit
 ```
 
----
-
-## GitHub Actions (SARIF Code Scanning)
+### GitHub Actions Code Scanning
 
 ```yaml
 name: MCP Audit
@@ -208,7 +229,7 @@ jobs:
 git clone https://github.com/entsforge/mcp-audit.git
 cd mcp-audit
 uv sync --dev
-uv run pytest
+uv run pytest -v
 uv run ruff check src tests
 ```
 
