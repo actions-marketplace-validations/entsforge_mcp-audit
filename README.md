@@ -2,7 +2,7 @@
   <strong>English</strong> | <a href="README.ko.md">한국어</a>
 </p>
 
-# mcp-audit
+![mcp-audit](docs/assets/social-preview.png)
 
 [![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
@@ -10,8 +10,6 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Static security linter, live JSON-RPC prober, and tool-schema token profiler for Model Context Protocol (MCP) servers. Zero runtime dependencies (Python 3.11+ stdlib only).
-
-![mcp-audit terminal output](docs/assets/terminal-demo.svg)
 
 ## Install
 
@@ -50,6 +48,10 @@ mcp-audit discover
 mcp-audit rules
 mcp-audit init
 ```
+
+### Example Output
+
+![mcp-audit terminal output](docs/assets/terminal-demo.svg)
 
 ## Architecture
 

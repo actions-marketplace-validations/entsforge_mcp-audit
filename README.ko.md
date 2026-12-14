@@ -2,7 +2,7 @@
   <a href="README.md">English</a> | <strong>한국어</strong>
 </p>
 
-# mcp-audit
+![mcp-audit](docs/assets/social-preview.png)
 
 [![CI](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/entsforge/mcp-audit/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mcp-audit-kit.svg)](https://pypi.org/project/mcp-audit-kit/)
@@ -10,8 +10,6 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 MCP(Model Context Protocol) 서버 설정의 보안 취약점을 정적 검사하고, 실제 JSON-RPC 2.0 핸드셰이크로 응답 지연·툴 스키마 토큰 점유율·러그풀 변조를 측정하는 CLI입니다. 외부 런타임 의존성 없이 Python 3.11+ 표준 라이브러리만으로 동작합니다.
-
-![mcp-audit terminal output](docs/assets/terminal-demo.svg)
 
 ## 설치
 
@@ -50,6 +48,10 @@ mcp-audit discover
 mcp-audit rules
 mcp-audit init
 ```
+
+### 실행 예시
+
+![mcp-audit terminal output](docs/assets/terminal-demo.svg)
 
 ## 동작 구조
 
