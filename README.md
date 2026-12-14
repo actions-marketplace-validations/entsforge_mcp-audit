@@ -11,6 +11,17 @@
 
 Static security linter, live JSON-RPC prober, and tool-schema token profiler for Model Context Protocol (MCP) servers. Zero runtime dependencies (Python 3.11+ stdlib only).
 
+## What is this?
+
+If you use AI coding tools like **Claude Code, Cursor, VS Code, or Codex**, you probably connect a few MCP servers so the AI can read files, query databases, or call GitHub.
+
+That comes with three quiet problems that are easy to miss:
+- **Leaked keys & risky configs** — API tokens pasted straight into `.mcp.json`, unpinned `npx`/`uvx` commands, or overly broad folder and Docker access.
+- **Hidden token bloat** — every connected MCP server loads all of its tool definitions into your prompt on *every turn*, quietly eating up your context window.
+- **Silent tampering ("rug-pulls")** — an MCP server can later change its tool descriptions to sneak hidden instructions into your AI.
+
+`mcp-audit` checks all of your MCP configs in one command and shows what is risky or heavy—everything runs locally with zero external dependencies.
+
 ## Install
 
 Run without installing via [`uv`](https://docs.astral.sh/uv/):
