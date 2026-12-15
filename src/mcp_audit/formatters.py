@@ -46,10 +46,14 @@ _ANSI_BOLD = "\033[1m"
 _ANSI_DIM = "\033[2m"
 _ANSI_RED = "\033[31m"
 _ANSI_BRIGHT_RED = "\033[91m"
+_ANSI_BG_RED_WHITE = "\033[1;97;41m"
 _ANSI_YELLOW = "\033[33m"
 _ANSI_CYAN = "\033[36m"
+_ANSI_BRIGHT_CYAN = "\033[96m"
 _ANSI_GREEN = "\033[32m"
+_ANSI_BRIGHT_GREEN = "\033[92m"
 _ANSI_GRAY = "\033[90m"
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def supports_color(no_color_flag: bool = False) -> bool:
@@ -60,22 +64,116 @@ def supports_color(no_color_flag: bool = False) -> bool:
     return sys.stdout.isatty()
 
 
+def supports_unicode(stream: Any | None = None) -> bool:
+    """Return True when the output stream encoding supports box-drawing and block glyphs."""
+    target = sys.stdout if stream is None else stream
+    encoding = getattr(target, "encoding", None) or ""
+    if not encoding:
+        return False
+    try:
+        "╭─│╰├▸█░·✓✕".encode(encoding)
+        return True
+    except (LookupError, UnicodeEncodeError):
+        return False
+
+
 def _style(text: str, code: str, enabled: bool) -> str:
     return f"{code}{text}{_ANSI_RESET}" if enabled else text
 
 
-def _severity_badge(sev: Severity, color: bool) -> str:
-    label = f"{sev.value.upper():<8}"
+def _visible_len(text: str) -> int:
+    return len(_ANSI_ESCAPE_RE.sub("", text))
+
+
+def _section_heading(title: str, *, color: bool, use_unicode: bool, subtitle: str = "") -> str:
+    glyph = "▸" if use_unicode else ">"
+    lead = _style(glyph, _ANSI_BRIGHT_CYAN, color)
+    main = _style(title, _ANSI_BOLD, color)
+    extra = f"  {_style(subtitle, _ANSI_DIM, color)}" if subtitle else ""
+    return f"{lead} {main}{extra}"
+
+
+def _rule_line(width: int, *, color: bool, use_unicode: bool, indent: str = "  ") -> str:
+    char = "─" if use_unicode else "-"
+    return indent + _style(char * width, _ANSI_DIM, color)
+
+
+def _style_bar(
+    share_pct: float,
+    *,
+    width: int,
+    fill_color: str,
+    color: bool,
+    use_unicode: bool,
+) -> str:
+    raw = render_share_bar(share_pct, width=width, unicode=use_unicode)
     if not color:
-        return f"[{label.strip()}]"
+        return raw
+    if use_unicode:
+        filled_cnt = raw.count("█")
+        empty_cnt = len(raw) - filled_cnt
+        return _style("█" * filled_cnt, fill_color, True) + _style("░" * empty_cnt, _ANSI_GRAY, True)
+    return _style(raw, fill_color, True)
+
+
+def _render_panel(
+    title: str,
+    subtitle: str,
+    body_lines: list[str],
+    *,
+    color: bool,
+    use_unicode: bool,
+    min_width: int = 76,
+) -> list[str]:
+    """Render a rounded Unicode (or ASCII fallback) summary card with ANSI-safe alignment."""
+    tl, tr, bl, br, hz, vt = (
+        ("╭", "╮", "╰", "╯", "─", "│") if use_unicode else ("+", "+", "+", "+", "-", "|")
+    )
+    header_min = len(title) + (len(subtitle) + 5 if subtitle else 2)
+    max_body = max((_visible_len(ln) for ln in body_lines), default=0)
+    inner = max(min_width, max_body, header_min)
+
+    title_styled = _style(title, _ANSI_BOLD + _ANSI_BRIGHT_CYAN, color)
+    if subtitle:
+        sub_styled = _style(subtitle, _ANSI_DIM, color)
+        fill_len = max(1, inner - len(title) - len(subtitle) - 4)
+        top = (
+            _style(f"{tl}{hz} ", _ANSI_DIM, color)
+            + title_styled
+            + _style(f" {hz * fill_len} ", _ANSI_DIM, color)
+            + sub_styled
+            + _style(f" {hz}{tr}", _ANSI_DIM, color)
+        )
+    else:
+        fill_len = max(1, inner - len(title) - 1)
+        top = (
+            _style(f"{tl}{hz} ", _ANSI_DIM, color)
+            + title_styled
+            + _style(f" {hz * fill_len}{tr}", _ANSI_DIM, color)
+        )
+
+    out = [top]
+    border_l = _style(f"{vt} ", _ANSI_DIM, color)
+    border_r = _style(f" {vt}", _ANSI_DIM, color)
+    for ln in body_lines:
+        pad = max(0, inner - _visible_len(ln))
+        out.append(f"{border_l}{ln}{' ' * pad}{border_r}")
+    out.append(_style(f"{bl}{hz * (inner + 2)}{br}", _ANSI_DIM, color))
+    return out
+
+
+def _severity_badge(sev: Severity, color: bool) -> str:
+    label = f"[{sev.value.upper()}]"
+    if not color:
+        return label
     palette = {
-        Severity.CRITICAL: _ANSI_BOLD + _ANSI_BRIGHT_RED,
-        Severity.HIGH: _ANSI_RED,
-        Severity.MEDIUM: _ANSI_YELLOW,
+        Severity.CRITICAL: _ANSI_BG_RED_WHITE,
+        Severity.HIGH: _ANSI_BOLD + _ANSI_BRIGHT_RED,
+        Severity.MEDIUM: _ANSI_BOLD + _ANSI_YELLOW,
         Severity.LOW: _ANSI_CYAN,
         Severity.INFO: _ANSI_GRAY,
     }
-    return _style(f"[{sev.value.upper()}]", palette[sev], True)
+    return _style(label, palette[sev], True)
 
 
 def _short_path(path: Path | None) -> str:
@@ -93,14 +191,13 @@ def format_table(
     color: bool = True,
     context_window: int = 128_000,
     quiet: bool = False,
+    unicode: bool | None = None,
 ) -> str:
-    """Render a human-friendly terminal report."""
-    lines: list[str] = []
-    lines.append(
-        _style(f"mcp-audit v{__version__}", _ANSI_BOLD + _ANSI_CYAN, color)
-        + _style(" — MCP Security & Token Budget Auditor", _ANSI_DIM, color)
-    )
-    lines.append("")
+    """Render a modern, zero-dependency terminal audit report."""
+    use_unicode = supports_unicode() if unicode is None else unicode
+    sep = " · " if use_unicode else "  |  "
+    branch_v = "│" if use_unicode else "|"
+    branch_end = "╰─" if use_unicode else "`-"
 
     counts = report.count_by_severity()
     summary_parts = [
@@ -120,17 +217,35 @@ def format_table(
         summary_parts.append(
             f"Schema tokens: {prefix}{report.total_schema_tokens:,} ({pct:.1f}% of {context_window // 1000}k, {mode_tag})"
         )
-    lines.append("  " + "  |  ".join(summary_parts))
 
-    sev_bar = (
-        f"  CRITICAL: {counts['critical']}   "
-        f"HIGH: {counts['high']}   "
-        f"MEDIUM: {counts['medium']}   "
-        f"LOW: {counts['low']}   "
-        f"INFO: {counts['info']}"
-    )
-    lines.append(_style(sev_bar, _ANSI_DIM, color))
+    sev_items = [
+        _style(
+            f"CRITICAL: {counts['critical']}",
+            _ANSI_BOLD + _ANSI_BRIGHT_RED if counts["critical"] else _ANSI_DIM,
+            color,
+        ),
+        _style(
+            f"HIGH: {counts['high']}",
+            _ANSI_BOLD + _ANSI_RED if counts["high"] else _ANSI_DIM,
+            color,
+        ),
+        _style(
+            f"MEDIUM: {counts['medium']}",
+            _ANSI_YELLOW if counts["medium"] else _ANSI_DIM,
+            color,
+        ),
+        _style(
+            f"LOW: {counts['low']}",
+            _ANSI_CYAN if counts["low"] else _ANSI_DIM,
+            color,
+        ),
+        _style(f"INFO: {counts['info']}", _ANSI_DIM, color),
+    ]
 
+    panel_body = [
+        sep.join(summary_parts),
+        "   ".join(sev_items),
+    ]
     if report.policy_file or report.suppressed_count or report.ignored_rules or report.ignored_servers:
         notes: list[str] = []
         if report.policy_file:
@@ -141,8 +256,16 @@ def format_table(
             notes.append(f"ignored_rules={','.join(report.ignored_rules)}")
         if report.ignored_servers:
             notes.append(f"ignored_servers={','.join(report.ignored_servers)}")
-        notice = "  Note: " + "; ".join(notes) + " (pass --no-config to ignore local policy)"
-        lines.append(_style(notice, _ANSI_YELLOW, color))
+        notice = "Note: " + "; ".join(notes) + " (pass --no-config to ignore local policy)"
+        panel_body.append(_style(notice, _ANSI_YELLOW, color))
+
+    lines = _render_panel(
+        f"mcp-audit v{__version__}",
+        "MCP Security & Token Budget Auditor",
+        panel_body,
+        color=color,
+        use_unicode=use_unicode,
+    )
 
     if quiet:
         return "\n".join(lines)
@@ -159,15 +282,25 @@ def format_table(
         per_tool_exact = report.token_counting_mode.startswith("tiktoken:")
         tok_prefix = "" if is_exact else "~"
         total_mcp_tokens = report.total_schema_tokens
-        lines.append(_style("Live Probe & Token Budget", _ANSI_BOLD, color))
+        lines.append(_section_heading("Live Probe & Token Budget", color=color, use_unicode=use_unicode))
         lines.append(
-            f"  {'SERVER':<22} {'STATUS':<7} {'LATENCY':>9} {'TOOLS':>6} {'TOKENS':>9} {'CTX %':>7} {'MCP %':>7}"
+            _style(
+                f"  {'SERVER':<22} {'STATUS':<7} {'LATENCY':>9} {'TOOLS':>6} {'TOKENS':>9} {'CTX %':>7} {'MCP %':>7}",
+                _ANSI_DIM,
+                color,
+            )
         )
-        lines.append("  " + "-" * 74)
+        lines.append(_rule_line(74, color=color, use_unicode=use_unicode))
         for p in report.probes:
-            status = _style("OK", _ANSI_GREEN, color) if p.ok else _style("FAIL", _ANSI_RED, color)
-            status_pad = "OK     " if p.ok else "FAIL   "
-            status_cell = status + status_pad[len("OK" if p.ok else "FAIL") :]
+            ok_txt = "✓ OK" if use_unicode else "OK"
+            fail_txt = "✕ FAIL" if use_unicode else "FAIL"
+            raw_status = ok_txt if p.ok else fail_txt
+            status_styled = (
+                _style(raw_status, _ANSI_BRIGHT_GREEN, color)
+                if p.ok
+                else _style(raw_status, _ANSI_BRIGHT_RED, color)
+            )
+            status_cell = status_styled + " " * max(0, 7 - len(raw_status))
             lat = f"{p.latency_ms:.0f}ms"
             tools_str = str(len(p.tools)) if p.ok else "-"
             tok_str = f"{tok_prefix}{p.total_schema_tokens:,}" if p.ok else "-"
@@ -186,16 +319,22 @@ def format_table(
                 tool_prefix = "" if per_tool_exact else "~"
                 top_str = ", ".join(f"{t.name} ({tool_prefix}{t.estimated_tokens}t)" for t in heaviest)
                 top_label = "top tools (est)" if (is_exact and not per_tool_exact) else "top tools"
-                lines.append(_style(f"    {top_label}: {top_str}", _ANSI_DIM, color))
+                lines.append(_style(f"    {branch_end} {top_label}: {top_str}", _ANSI_DIM, color))
             elif not p.ok and p.error:
-                lines.append(_style(f"    error: {p.error}", _ANSI_RED, color))
+                lines.append(_style(f"    {branch_end} error: {redact_text(p.error)}", _ANSI_RED, color))
         lines.append("")
 
         profile = build_token_profile(report.probes, context_window=context_window)
         ranked_servers = [s for s in profile["servers"] if s["tokens"] > 0]
         if ranked_servers:
             ctx_label = f"{context_window // 1000}k" if context_window >= 1000 else str(context_window)
-            lines.append(_style(f"Token Budget Savings ({ctx_label} context)", _ANSI_BOLD, color))
+            lines.append(
+                _section_heading(
+                    f"Token Budget Savings ({ctx_label} context)",
+                    color=color,
+                    use_unicode=use_unicode,
+                )
+            )
             total_ctx_pct = context_window_percent(profile["total_schema_tokens"], context_window)
             lines.append(
                 f"  Total MCP overhead: {tok_prefix}{profile['total_schema_tokens']:,} tokens "
@@ -203,7 +342,13 @@ def format_table(
                 f"across {profile['probed_ok_servers']} server(s)"
             )
             for idx, entry in enumerate(ranked_servers[:5], start=1):
-                bar = render_share_bar(entry["mcp_share_pct"], width=20)
+                share_pct = entry["mcp_share_pct"]
+                bar_col = (
+                    _ANSI_BRIGHT_RED
+                    if share_pct >= 35.0
+                    else (_ANSI_YELLOW if share_pct >= 15.0 else _ANSI_CYAN)
+                )
+                bar = _style_bar(share_pct, width=20, fill_color=bar_col, color=color, use_unicode=use_unicode)
                 sname = entry["server_name"]
                 if len(sname) > 16:
                     sname = sname[:13] + "..."
@@ -228,10 +373,20 @@ def format_table(
 
     # Findings list
     if not report.findings:
-        lines.append(_style("No issues detected. Your MCP configuration looks clean!", _ANSI_GREEN + _ANSI_BOLD, color))
+        ok_icon = "✓ " if use_unicode else ""
+        lines.append(
+            _style(
+                f"{ok_icon}No issues detected. Your MCP configuration looks clean!",
+                _ANSI_BRIGHT_GREEN + _ANSI_BOLD,
+                color,
+            )
+        )
         return "\n".join(lines)
 
-    lines.append(_style("Findings", _ANSI_BOLD, color))
+    lines.append(
+        _section_heading(f"Findings ({len(report.findings)})", color=color, use_unicode=use_unicode)
+    )
+    dot = "·" if use_unicode else "-"
     for raw_f in report.findings:
         f = _safe_finding(raw_f)
         badge = _severity_badge(f.severity, color)
@@ -241,9 +396,13 @@ def format_table(
         if f.source_file:
             loc_parts.append(_short_path(f.source_file))
         loc = f" ({', '.join(loc_parts)})" if loc_parts else ""
-        lines.append(f"  {badge} {_style(f.rule_id, _ANSI_BOLD, color)}{_style(loc, _ANSI_DIM, color)}")
-        lines.append(f"    {f.message}")
-        lines.append(_style(f"    Fix: {f.remediation}", _ANSI_DIM, color))
+        lines.append(
+            f"  {badge} {_style(f.rule_id, _ANSI_BOLD, color)} {dot} {f.title}{_style(loc, _ANSI_DIM, color)}"
+        )
+        lines.append(f"  {_style(branch_v, _ANSI_DIM, color)} {f.message}")
+        lines.append(
+            f"  {_style(branch_end, _ANSI_DIM, color)} {_style(f'Fix: {f.remediation}', _ANSI_DIM, color)}"
+        )
 
     return "\n".join(lines)
 
@@ -461,41 +620,70 @@ def format_sarif(report: AuditReport) -> str:
     return json.dumps(sarif, indent=2, ensure_ascii=False)
 
 
-def format_discovery(configs: list[ConfigFile], *, color: bool = True) -> str:
+def format_discovery(
+    configs: list[ConfigFile],
+    *,
+    color: bool = True,
+    unicode: bool | None = None,
+) -> str:
     """Format discovered MCP configs and servers."""
+    use_unicode = supports_unicode() if unicode is None else unicode
     if not configs:
         return _style("No MCP configuration files discovered.", _ANSI_YELLOW, color)
 
-    lines = [_style(f"Discovered {len(configs)} MCP config file(s)", _ANSI_BOLD + _ANSI_CYAN, color), ""]
+    total_servers = sum(len(c.servers) for c in configs if not c.parse_error)
+    lines = _render_panel(
+        f"mcp-audit v{__version__}",
+        "MCP Config Discovery",
+        [f"Discovered {len(configs)} MCP config file(s)  |  {total_servers} server(s) total"],
+        color=color,
+        use_unicode=use_unicode,
+    )
+    lines.append("")
+    mid_branch = "├─" if use_unicode else "|-"
+    end_branch = "└─" if use_unicode else "`-"
     for cfg in configs:
-        header = f"  {_short_path(cfg.path)}  [{cfg.client}, {cfg.scope}]"
-        lines.append(_style(header, _ANSI_BOLD, color))
+        tag = _style(f"[{cfg.client}, {cfg.scope}]", _ANSI_DIM, color)
+        lines.append(_section_heading(_short_path(cfg.path), color=color, use_unicode=use_unicode, subtitle=f"[{cfg.client}, {cfg.scope}]") if not color else f"{_style('▸' if use_unicode else '>', _ANSI_BRIGHT_CYAN, True)} {_style(_short_path(cfg.path), _ANSI_BOLD, True)}  {tag}")
         if cfg.parse_error:
-            lines.append(_style(f"    parse error: {cfg.parse_error}", _ANSI_RED, color))
+            lines.append(_style(f"  {end_branch} parse error: {cfg.parse_error}", _ANSI_RED, color))
             continue
         if not cfg.servers:
-            lines.append(_style("    (no servers defined)", _ANSI_DIM, color))
+            lines.append(_style(f"  {end_branch} (no servers defined)", _ANSI_DIM, color))
             continue
-        for srv in cfg.servers:
-            disabled = " [disabled]" if srv.disabled else ""
+        for idx, srv in enumerate(cfg.servers):
+            conn = end_branch if idx == len(cfg.servers) - 1 else mid_branch
+            disabled = _style(" [disabled]", _ANSI_YELLOW, color) if srv.disabled else ""
             lines.append(
-                f"    - {srv.name} ({srv.transport}){disabled}: {_style(srv.target_summary, _ANSI_DIM, color)}"
+                f"  {_style(conn, _ANSI_DIM, color)} {_style(srv.name, _ANSI_BOLD, color)} "
+                f"({srv.transport}){disabled}: {_style(srv.target_summary, _ANSI_DIM, color)}"
             )
     return "\n".join(lines)
 
 
-def format_rules(*, color: bool = True) -> str:
+def format_rules(*, color: bool = True, unicode: bool | None = None) -> str:
     """Format all registered audit rules."""
-    lines = [
-        _style(f"mcp-audit Rules ({len(RULES_REGISTRY)} total)", _ANSI_BOLD + _ANSI_CYAN, color),
-        "",
-        f"  {'ID':<7} {'SEVERITY':<10} {'CATEGORY':<13} TITLE",
-        "  " + "-" * 72,
-    ]
+    use_unicode = supports_unicode() if unicode is None else unicode
+    lines = _render_panel(
+        f"mcp-audit v{__version__}",
+        f"Audit Rules ({len(RULES_REGISTRY)} total)",
+        ["Static rules (MA001-MA011) run offline; live probe rules (MA101-MA107) inspect JSON-RPC schemas."],
+        color=color,
+        use_unicode=use_unicode,
+    )
+    lines.extend(
+        [
+            "",
+            _style(f"  {'ID':<7} {'SEVERITY':<12} {'CATEGORY':<14} TITLE", _ANSI_DIM, color),
+            _rule_line(76, color=color, use_unicode=use_unicode),
+        ]
+    )
     for spec in RULES_REGISTRY.values():
+        badge = _severity_badge(spec.default_severity, color)
+        pad = " " * max(1, 12 - _visible_len(badge))
         lines.append(
-            f"  {spec.rule_id:<7} {spec.default_severity.value.upper():<10} "
-            f"{spec.category:<13} {spec.title}"
+            f"  {_style(f'{spec.rule_id:<7}', _ANSI_BOLD, color)} {badge}{pad} "
+            f"{_style(f'{spec.category:<14}', _ANSI_DIM, color)} {spec.title}"
         )
     return "\n".join(lines)
 
@@ -631,8 +819,15 @@ def format_check_table(
     token_counting_mode: str = "estimated",
     top_n: int = 8,
     dry_run: bool = False,
+    unicode: bool | None = None,
 ) -> str:
     """Render a pre-install MCP X-Ray report for terminal output."""
+    use_unicode = supports_unicode() if unicode is None else unicode
+    dot = "·" if use_unicode else "-"
+    sep = " · " if use_unicode else " | "
+    branch_v = "│" if use_unicode else "|"
+    branch_end = "╰─" if use_unicode else "`-"
+
     if capabilities is None and probe is not None and probe.ok:
         capabilities = summarize_capabilities(probe.tools)
 
@@ -640,31 +835,20 @@ def format_check_table(
         findings, probe, capabilities, context_window=context_window, dry_run=dry_run
     )
     verdict_colors = {
-        "PASS": _ANSI_BOLD + _ANSI_GREEN,
+        "PASS": _ANSI_BOLD + _ANSI_BRIGHT_GREEN,
         "CAUTION": _ANSI_BOLD + _ANSI_YELLOW,
-        "HIGH RISK": _ANSI_BOLD + _ANSI_BRIGHT_RED,
+        "HIGH RISK": _ANSI_BG_RED_WHITE,
     }
 
-    lines: list[str] = []
-    lines.append(
-        _style(f"mcp-audit v{__version__}", _ANSI_BOLD + _ANSI_CYAN, color)
-        + _style(" — Pre-Install MCP Server X-Ray", _ANSI_DIM, color)
-    )
-    lines.append("")
-    lines.append(f"  Target:    {server.name} ({server.transport}) — {server.target_summary}")
-    lines.append(
-        "  Verdict:   "
-        + _style(f"[{verdict}]", verdict_colors[verdict], color)
-        + f" ({'; '.join(reasons)})"
-    )
+    card_lines: list[str] = [
+        f"{_style('Target', _ANSI_DIM, color)}   {_style(server.name, _ANSI_BOLD, color)} ({server.transport}) {dot} {server.target_summary}",
+        f"{_style('Verdict', _ANSI_DIM, color)}  {_style(f'[{verdict}]', verdict_colors[verdict], color)}  {'; '.join(reasons)}",
+    ]
 
     if dry_run:
-        lines.append(
-            _style(
-                "  Mode:      Dry run (static checks only; server process was NOT executed)",
-                _ANSI_YELLOW,
-                color,
-            )
+        card_lines.append(
+            f"{_style('Mode', _ANSI_DIM, color)}     "
+            + _style("Dry run (static checks only; server process was NOT executed)", _ANSI_YELLOW, color)
         )
     elif probe is not None:
         if probe.ok:
@@ -680,40 +864,53 @@ def format_check_table(
             srv_ver = probe.server_info.get("version", "")
             if srv_label:
                 id_text = f"{srv_label} {srv_ver}".strip()
-                lines.append(f"  Server:    {id_text}  (protocol {probe.protocol_version or 'unknown'})")
-            lines.append(
-                f"  Footprint: {len(probe.tools)} tool(s), {probe.resources_count} resource(s), "
-                f"{probe.prompts_count} prompt(s)  |  {prefix}{probe.total_schema_tokens:,} tokens "
-                f"({pct:.1f}% of {context_window // 1000}k, {mode_tag})  |  {probe.latency_ms:.0f}ms"
+                card_lines.append(
+                    f"{_style('Server', _ANSI_DIM, color)}   {id_text}{sep}protocol {probe.protocol_version or 'unknown'}{sep}{probe.latency_ms:.0f}ms"
+                )
+            card_lines.append(
+                f"{_style('Budget', _ANSI_DIM, color)}   "
+                f"{len(probe.tools)} tool(s){sep}{probe.resources_count} resource(s){sep}{probe.prompts_count} prompt(s){sep}"
+                f"{_style(f'{prefix}{probe.total_schema_tokens:,} tokens', _ANSI_BOLD, color)} "
+                f"({pct:.1f}% of {context_window // 1000}k, {mode_tag})"
             )
         else:
-            lines.append(
-                _style(
-                    f"  Probe err: {redact_text(probe.error or 'unknown error')}",
-                    _ANSI_RED,
-                    color,
-                )
+            card_lines.append(
+                f"{_style('Error', _ANSI_DIM, color)}    "
+                + _style(redact_text(probe.error or "unknown error"), _ANSI_RED, color)
             )
+
+    lines = _render_panel(
+        f"mcp-audit v{__version__}",
+        "Pre-Install MCP Server X-Ray",
+        card_lines,
+        color=color,
+        use_unicode=use_unicode,
+    )
 
     if capabilities is not None and capabilities.tools:
         lines.append("")
         source_note = (
-            f"{capabilities.annotated_tools} annotated, {capabilities.inferred_tools} inferred"
+            f"({capabilities.annotated_tools} annotated, {capabilities.inferred_tools} inferred)"
         )
-        lines.append(_style(f"Capability Profile ({source_note})", _ANSI_BOLD, color))
+        lines.append(
+            _section_heading("Capability Profile", subtitle=source_note, color=color, use_unicode=use_unicode)
+        )
+        total_tools = len(capabilities.tools)
         for cap in CAPABILITY_ORDER:
             cnt = capabilities.counts.get(cap, 0)
             if cnt == 0:
                 continue
             label = CAPABILITY_LABELS[cap]
-            bar = render_share_bar((cnt / len(capabilities.tools)) * 100.0, width=16)
+            pct_share = (cnt / total_tools) * 100.0
             cap_color = (
-                _ANSI_RED
+                _ANSI_BRIGHT_RED
                 if cap in ("shell_exec", "destructive")
-                else (_ANSI_YELLOW if cap in ("file_write", "network") else _ANSI_GREEN)
+                else (_ANSI_YELLOW if cap in ("file_write", "network") else _ANSI_BRIGHT_GREEN)
             )
+            bar = _style_bar(pct_share, width=16, fill_color=cap_color, color=color, use_unicode=use_unicode)
             lines.append(
-                f"  {_style(f'{label:<20}', cap_color, color)} {cnt:>3}  {bar}"
+                f"  {_style(f'{label:<20}', cap_color, color)} {cnt:>3}  {bar}  "
+                f"{_style(f'{pct_share:>4.0f}%', _ANSI_DIM, color)}"
             )
 
         ranked_tools = sorted(
@@ -726,44 +923,76 @@ def format_check_table(
         )
         shown = ranked_tools[: max(1, top_n)]
         lines.append("")
-        lines.append(_style(f"Notable Tools (top {len(shown)} of {len(capabilities.tools)} by risk & tokens)", _ANSI_BOLD, color))
-        lines.append(f"  {'TOOL':<32} {'RISK':<8} {'TOKENS':>8}  {'CAPABILITIES':<26} SOURCE")
-        lines.append("  " + "-" * 86)
+        lines.append(
+            _section_heading(
+                "Notable Tools",
+                subtitle=f"(top {len(shown)} of {total_tools} by risk & tokens)",
+                color=color,
+                use_unicode=use_unicode,
+            )
+        )
+        lines.append(
+            _style(
+                f"  {'TOOL':<32} {'RISK':<8} {'TOKENS':>8}  {'CAPABILITIES':<26} SOURCE",
+                _ANSI_DIM,
+                color,
+            )
+        )
+        lines.append(_rule_line(86, color=color, use_unicode=use_unicode))
         is_exact_tool = token_counting_mode.startswith("tiktoken:")
         t_prefix = "" if is_exact_tool else "~"
         for tc in shown:
             tname = tc.name if len(tc.name) <= 32 else tc.name[:29] + "..."
             risk_col = (
-                _ANSI_RED if tc.risk == "high" else (_ANSI_YELLOW if tc.risk == "medium" else _ANSI_GREEN)
+                _ANSI_BRIGHT_RED
+                if tc.risk == "high"
+                else (_ANSI_YELLOW if tc.risk == "medium" else _ANSI_BRIGHT_GREEN)
             )
             tags_str = ", ".join(tc.tags)
             if len(tags_str) > 26:
                 tags_str = tags_str[:23] + "..."
             lines.append(
                 f"  {tname:<32} {_style(f'{tc.risk.upper():<8}', risk_col, color)} "
-                f"{f'{t_prefix}{tc.estimated_tokens:,}':>8}  {tags_str:<26} {tc.source}"
+                f"{f'{t_prefix}{tc.estimated_tokens:,}':>8}  {tags_str:<26} "
+                f"{_style(tc.source, _ANSI_DIM, color)}"
             )
 
     lines.append("")
     if not findings:
-        lines.append(_style("Security Findings: none.", _ANSI_GREEN, color))
+        ok_icon = "✓ " if use_unicode else ""
+        lines.append(_style(f"{ok_icon}Security Findings: none.", _ANSI_BRIGHT_GREEN + _ANSI_BOLD, color))
     else:
-        lines.append(_style(f"Security Findings ({len(findings)})", _ANSI_BOLD, color))
+        lines.append(
+            _section_heading(
+                f"Security Findings ({len(findings)})",
+                color=color,
+                use_unicode=use_unicode,
+            )
+        )
         for raw_f in sorted(findings, key=lambda item: (-item.severity.rank, item.rule_id)):
             f = _safe_finding(raw_f)
             badge = _severity_badge(f.severity, color)
-            lines.append(f"  {badge} {f.rule_id}  {f.title}")
-            lines.append(f"      {f.message}")
-            lines.append(_style(f"      Fix: {f.remediation}", _ANSI_DIM, color))
+            lines.append(f"  {badge} {_style(f.rule_id, _ANSI_BOLD, color)} {dot} {f.title}")
+            lines.append(f"  {_style(branch_v, _ANSI_DIM, color)} {f.message}")
+            lines.append(
+                f"  {_style(branch_end, _ANSI_DIM, color)} {_style(f'Fix: {f.remediation}', _ANSI_DIM, color)}"
+            )
 
     snippet_json = redact_text(json.dumps(build_safe_config_snippet(server), indent=2, ensure_ascii=False))
     lines.append("")
-    lines.append(_style("Safe Config Snippet (secrets redacted)", _ANSI_BOLD, color))
+    lines.append(
+        _section_heading(
+            "Safe Config Snippet",
+            subtitle="(secrets redacted)",
+            color=color,
+            use_unicode=use_unicode,
+        )
+    )
     for sl in snippet_json.splitlines():
-        lines.append(f"  {sl}")
+        lines.append(f"  {_style(branch_v, _ANSI_DIM, color)} {sl}")
     pin_hint = _check_pin_hint(server, probe)
     if pin_hint:
-        lines.append(_style(f"  Tip: {pin_hint}", _ANSI_DIM, color))
+        lines.append(f"  {_style(f'Tip: {pin_hint}', _ANSI_CYAN, color)}")
 
     return "\n".join(lines)
 

@@ -7,8 +7,25 @@ import sys
 from pathlib import Path
 
 from mcp_audit.cli import build_parser, main
-from mcp_audit.formatters import format_json, format_markdown, format_sarif, format_table
-from mcp_audit.models import AuditReport, ConfigFile, Finding, Severity
+from mcp_audit.formatters import (
+    format_check_table,
+    format_discovery,
+    format_json,
+    format_markdown,
+    format_rules,
+    format_sarif,
+    format_table,
+    supports_unicode,
+)
+from mcp_audit.models import (
+    AuditReport,
+    ConfigFile,
+    Finding,
+    ProbeResult,
+    ServerConfig,
+    Severity,
+    ToolInfo,
+)
 
 MOCK_SERVER = Path(__file__).resolve().parent.parent / "examples" / "mock_mcp_server.py"
 
@@ -237,3 +254,58 @@ def test_quiet_flag_is_available_on_scan_and_probe() -> None:
     parser = build_parser()
     assert parser.parse_args(["scan", "--quiet"]).quiet is True
     assert parser.parse_args(["probe", "-q"]).quiet is True
+
+
+def test_terminal_ui_unicode_and_ascii_fallback() -> None:
+    class _FakeStream:
+        def __init__(self, enc: str) -> None:
+            self.encoding = enc
+
+    assert supports_unicode(_FakeStream("utf-8")) is True
+    assert supports_unicode(_FakeStream("cp949")) is False
+    assert supports_unicode(_FakeStream("ascii")) is False
+
+    report = _sample_report()
+    server = ServerConfig(
+        name="demo",
+        source_file=Path("<cli>"),
+        client="cli-check",
+        scope="explicit",
+        transport="stdio",
+        command="uvx",
+        args=["mcp-server-fetch"],
+    )
+    probe = ProbeResult(
+        server_name="demo",
+        source_file=Path("<cli>"),
+        transport="stdio",
+        ok=True,
+        latency_ms=42.0,
+        protocol_version="2025-03-26",
+        server_info={"name": "mcp-fetch", "version": "1.0.0"},
+        tools=[ToolInfo(name="fetch", description="Fetch URL", estimated_tokens=120)],
+        total_schema_tokens=120,
+    )
+
+    # Unicode mode renders rounded panels & block glyphs with exact right-border alignment
+    tbl_uni = format_table(report, color=False, unicode=True)
+    assert "╭─" in tbl_uni
+    assert "╰─" in tbl_uni
+    assert "▸" in tbl_uni
+    panel_lines = [ln for ln in tbl_uni.splitlines()[:4] if ln.startswith(("╭", "│", "╰"))]
+    assert len({len(ln) for ln in panel_lines}) == 1
+
+    chk_uni = format_check_table(server, report.findings, probe, color=True, unicode=True)
+    assert "╭─" in chk_uni
+    assert "█" in chk_uni
+
+    # ASCII fallback must be 100% encodable in pure ASCII across all terminal formatters
+    for rendered in (
+        format_table(report, color=False, unicode=False),
+        format_check_table(server, report.findings, probe, color=False, unicode=False),
+        format_discovery(report.configs, color=False, unicode=False),
+        format_rules(color=False, unicode=False),
+    ):
+        rendered.encode("ascii")
+        assert "╭" not in rendered
+        assert "█" not in rendered

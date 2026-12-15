@@ -88,12 +88,14 @@ def context_window_percent(tokens: int, context_window: int = 128_000) -> float:
     return (tokens / context_window) * 100.0
 
 
-def render_share_bar(share_pct: float, *, width: int = 20) -> str:
-    """Render an ASCII proportion bar safe across all terminal encodings."""
+def render_share_bar(share_pct: float, *, width: int = 20, unicode: bool = False) -> str:
+    """Render a proportion bar (Unicode block gauge or ASCII fallback)."""
     clamped = max(0.0, min(100.0, share_pct))
     filled = round((clamped / 100.0) * width)
     if clamped > 0.0 and filled == 0:
         filled = 1
+    if unicode:
+        return ("█" * filled) + ("░" * (width - filled))
     return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
 
 
