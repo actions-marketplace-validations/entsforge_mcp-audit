@@ -64,7 +64,7 @@ mcp-audit init
 ```
 
 > [!WARNING]
-> **`scan`은 100% 정적 분석**이라 어떤 서버 코드도 실행하지 않습니다. 반면 **`probe`(및 `scan --probe`)는 설정된 stdio 프로세스를 실제로 실행하거나 HTTP 엔드포인트에 접속합니다.** 출처가 불분명한 서버에 바로 `probe`를 돌리지 마시고, 먼저 `mcp-audit probe --dry-run`으로 실행 대상을 확인하거나 신뢰하는 서버·격리된 샌드박스 안에서만 사용하세요.
+> **`scan`은 100% 정적 분석**이라 어떤 서버 코드도 실행하지 않습니다. 반면 **`probe`(및 `scan --probe`)는 설정된 stdio 프로세스를 실제로 실행하거나 HTTP 엔드포인트에 접속합니다.** 기본값으로 stdio 프로브는 호스트 환경변수 유출을 막기 위해 최소 변수만 전달하며(필요 시 `--inherit-env`), HTTP 프로브는 리다이렉트를 차단합니다. 출처가 불분명한 서버에 바로 `probe`를 돌리지 마시고, 먼저 `mcp-audit probe --dry-run`으로 실행 대상을 확인하거나 신뢰하는 서버·격리된 샌드박스 안에서만 사용하세요.
 
 ### 실행 예시
 
@@ -180,7 +180,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.3
+    rev: v0.2.4
     hooks:
       - id: mcp-audit
 ```

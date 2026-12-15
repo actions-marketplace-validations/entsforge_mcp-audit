@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import platform
-import re
 import tomllib
 from pathlib import Path
 from typing import Any
 
 from mcp_audit.models import ConfigFile, ServerConfig
+from mcp_audit.redaction import redact_text
 
 # Known workspace-relative MCP config paths
 WORKSPACE_CANDIDATES: list[tuple[str, str]] = [
@@ -27,8 +27,9 @@ WORKSPACE_CANDIDATES: list[tuple[str, str]] = [
 
 
 def strip_jsonc(text: str) -> str:
-    """Strip // comments, /* */ block comments, and trailing commas from JSONC."""
-    out: list[str] = []
+    """Strip // comments, /* */ block comments, and trailing commas outside string literals."""
+    # Pass 1: strip // and /* */ comments while preserving string literals verbatim
+    no_comments: list[str] = []
     i = 0
     n = len(text)
     in_string = False
@@ -37,7 +38,7 @@ def strip_jsonc(text: str) -> str:
     while i < n:
         ch = text[i]
         if in_string:
-            out.append(ch)
+            no_comments.append(ch)
             if escape:
                 escape = False
             elif ch == "\\":
@@ -49,7 +50,7 @@ def strip_jsonc(text: str) -> str:
 
         if ch == '"':
             in_string = True
-            out.append(ch)
+            no_comments.append(ch)
             i += 1
             continue
 
@@ -67,12 +68,48 @@ def strip_jsonc(text: str) -> str:
                 i += 2
                 continue
 
+        no_comments.append(ch)
+        i += 1
+
+    # Pass 2: remove trailing commas before `}` or `]` strictly outside string literals
+    s = "".join(no_comments)
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    in_string = False
+    escape = False
+
+    while i < n:
+        ch = s[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == ",":
+            j = i + 1
+            while j < n and s[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            if j < n and s[j] in ("}", "]"):
+                i += 1
+                continue
+
         out.append(ch)
         i += 1
 
-    cleaned = "".join(out)
-    # Remove trailing commas before } or ] outside strings
-    return re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    return "".join(out)
 
 
 def user_config_candidates(home: Path | None = None) -> list[tuple[Path, str]]:
@@ -337,7 +374,7 @@ def parse_config_file(
             path=resolved,
             client=detected_client,
             scope=scope,
-            parse_error=f"Parse error: {exc}",
+            parse_error=redact_text(f"Parse error: {exc}"),
         )
 
     if not isinstance(data, dict):

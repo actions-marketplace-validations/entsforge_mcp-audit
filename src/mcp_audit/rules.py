@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import tomllib
@@ -17,6 +19,7 @@ from mcp_audit.redaction import (
     SECRET_VALUE_PATTERNS,
     SENSITIVE_FLAG_NAMES,
     SENSITIVE_KEY_RE,
+    SENSITIVE_QUERY_KEY_RE,
     redact_secret,
     redact_url,
 )
@@ -282,8 +285,8 @@ class AuditPolicy:
             return cls()
         try:
             data = tomllib.loads(policy_file.read_text(encoding="utf-8-sig"))
-        except Exception:
-            return cls()
+        except Exception as exc:
+            raise ValueError(f"Invalid policy file `{policy_file}`: {exc}") from exc
 
         policy = cls(source_file=policy_file.resolve())
         if isinstance(data.get("ignore_rules"), list):
@@ -334,9 +337,13 @@ SENSITIVE_PATHS = {
     "/etc",
     "/root",
     "/var",
+    "/users",
+    "/home",
     "c:",
     "c:\\",
     "c:/",
+    "c:\\users",
+    "c:/users",
 }
 
 SENSITIVE_PATH_FRAGMENTS = (
@@ -491,7 +498,10 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                     return
 
         # 3. Sensitive env/header/arg/query key holding a non-trivial literal string
-        if SENSITIVE_KEY_RE.search(key) and len(effective.strip()) >= 6:
+        is_sensitive_key = bool(SENSITIVE_KEY_RE.search(key)) or (
+            location == "url_query" and bool(SENSITIVE_QUERY_KEY_RE.fullmatch(key))
+        )
+        if is_sensitive_key and len(effective.strip()) >= 6:
             sig = (location, key)
             if sig not in seen_keys:
                 seen_keys.add(sig)
@@ -543,19 +553,24 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
             k, v = arg.split("=", 1)
             _inspect("arg", k.lstrip("-"), v)
         else:
-            for label, pattern in SECRET_VALUE_PATTERNS:
-                m = pattern.search(arg)
-                if m:
-                    findings.append(
-                        _make_finding(
-                            "MA001",
-                            f"{label} passed directly in command argument #{idx + 1} ({redact_secret(m.group(0))}).",
-                            source_file=server.source_file,
-                            server_name=server.name,
-                            detail={"location": "arg", "index": idx, "pattern": label},
+            # Check header-style arguments like `-H "X-Api-Key: secret"`
+            hdr_match = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", arg) if "://" not in arg else None
+            if hdr_match and SENSITIVE_KEY_RE.search(hdr_match.group(1)):
+                _inspect("arg_header", hdr_match.group(1), hdr_match.group(2))
+            else:
+                for label, pattern in SECRET_VALUE_PATTERNS:
+                    m = pattern.search(arg)
+                    if m:
+                        findings.append(
+                            _make_finding(
+                                "MA001",
+                                f"{label} passed directly in command argument #{idx + 1} ({redact_secret(m.group(0))}).",
+                                source_file=server.source_file,
+                                server_name=server.name,
+                                detail={"location": "arg", "index": idx, "pattern": label},
+                            )
                         )
-                    )
-                    break
+                        break
         idx += 1
 
     return findings
@@ -650,19 +665,32 @@ def _check_unpinned_package(server: ServerConfig) -> list[Finding]:
     return []
 
 
+def _normalize_candidate_path(raw: str) -> str:
+    """Normalize `..` traversal in POSIX or Windows paths before sensitivity checks."""
+    norm = raw.strip().strip('"').strip("'").lower()
+    if not norm or norm.startswith(("~", "$", "%")):
+        return norm
+    if ".." in norm:
+        if re.match(r"^[a-z]:[/\\]", norm) or "\\" in norm:
+            return ntpath.normpath(norm).lower()
+        return posixpath.normpath(norm).lower()
+    return norm
+
+
 def _check_broad_paths(server: ServerConfig) -> list[Finding]:
     findings: list[Finding] = []
     for arg in server.args:
         if arg.startswith("-") and "=" not in arg:
             continue
         val = arg.split("=", 1)[1] if "=" in arg else arg
-        norm = val.strip().strip('"').strip("'").lower()
-        if not norm:
+        raw_norm = val.strip().strip('"').strip("'").lower()
+        if not raw_norm:
             continue
         # Ignore URLs
-        if norm.startswith(("http://", "https://")):
+        if raw_norm.startswith(("http://", "https://")):
             continue
 
+        norm = _normalize_candidate_path(val)
         flagged = (
             norm in SENSITIVE_PATHS
             or any(frag in norm for frag in SENSITIVE_PATH_FRAGMENTS)
@@ -782,7 +810,7 @@ def _check_shell_wrapper(server: ServerConfig) -> list[Finding]:
 
 
 def _is_sensitive_mount_source(source: str) -> bool:
-    norm = source.strip().strip('"').strip("'").lower()
+    norm = _normalize_candidate_path(source)
     if not norm:
         return False
     if "docker.sock" in norm or "docker_engine" in norm:

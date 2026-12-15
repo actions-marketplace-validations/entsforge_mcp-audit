@@ -150,6 +150,11 @@ def _add_common_audit_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Preview which MCP servers and commands would be executed by live probing without launching them.",
     )
+    parser.add_argument(
+        "--inherit-env",
+        action="store_true",
+        help="Pass full host environment variables to probed stdio servers (disabled by default to protect ambient secrets).",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -247,6 +252,16 @@ def _sort_probes(probes: list[ProbeResult], sort_by: str | None) -> list[ProbeRe
     return probes
 
 
+def _resolve_policy_workspace(paths: list[Path] | None) -> Path:
+    if paths and len(paths) == 1:
+        p = paths[0].expanduser()
+        if p.is_dir():
+            return p.resolve()
+        if p.parent.is_dir():
+            return p.parent.resolve()
+    return Path.cwd()
+
+
 def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
     effective_probe = run_probe or bool(args.save_baseline) or bool(args.baseline)
 
@@ -256,6 +271,15 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
             baseline_data = load_baseline(args.baseline)
         except Exception as exc:
             print(f"Error loading baseline `{args.baseline}`: {exc}", file=sys.stderr)
+            return 2
+
+    if args.no_config:
+        policy = AuditPolicy()
+    else:
+        try:
+            policy = AuditPolicy.load(_resolve_policy_workspace(args.paths))
+        except ValueError as exc:
+            print(f"Error: {exc} (fix the file or pass --no-config)", file=sys.stderr)
             return 2
 
     configs = discover_configs(
@@ -268,7 +292,6 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
         for cfg in configs:
             cfg.servers = [s for s in cfg.servers if s.name in wanted]
 
-    policy = AuditPolicy() if args.no_config else AuditPolicy.load()
     policy.ignore_rules.update(r.upper() for r in args.ignore)
     if args.max_server_tokens is not None:
         policy.max_server_tokens = args.max_server_tokens
@@ -322,7 +345,9 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
             for srv in cfg.servers:
                 if srv.disabled or srv.name in policy.ignore_servers:
                     continue
-                probes.append(probe_server(srv, timeout=args.timeout))
+                probes.append(
+                    probe_server(srv, timeout=args.timeout, inherit_env=args.inherit_env)
+                )
 
         probes = _sort_probes(probes, args.sort)
         raw_findings.extend(evaluate_probe_results(probes, policy=policy, apply_ignores=False))

@@ -27,10 +27,18 @@ KNOWN_TOKEN_PREFIX_RE = re.compile(
 )
 
 SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|[_-])(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|AUTHORIZATION|PRIVATE_?KEY|"
-    r"ACCESS_?KEY|CLIENT_?SECRET|PAT|BEARER|COOKIE|CREDENTIAL)(?:$|[_-])",
+    r"(?:^|[_-])(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|AUTHORIZATION|PRIVATE[_-]?KEY|"
+    r"ACCESS[_-]?KEY|CLIENT[_-]?SECRET|PAT|BEARER|COOKIE|CREDENTIAL)(?:$|[_-])",
     re.IGNORECASE,
 )
+
+# In URL query params, bare `?key=...` is also commonly an API credential
+SENSITIVE_QUERY_KEY_RE = re.compile(
+    r"^(?:key|api_?key|access_?key|token|secret|password|passwd|auth)$",
+    re.IGNORECASE,
+)
+
+_HEADER_KV_RE = re.compile(r"^([A-Za-z0-9_-]+)(\s*:\s*)(.+)$")
 
 SENSITIVE_FLAG_NAMES = {
     "-p",
@@ -98,7 +106,11 @@ def redact_url(url: str) -> str:
         redacted_pairs: list[tuple[str, str]] = []
         changed = False
         for k, v in pairs:
-            if SENSITIVE_KEY_RE.search(k) or any(p.search(v) for _, p in SECRET_VALUE_PATTERNS):
+            if (
+                SENSITIVE_KEY_RE.search(k)
+                or SENSITIVE_QUERY_KEY_RE.fullmatch(k)
+                or any(p.search(v) for _, p in SECRET_VALUE_PATTERNS)
+            ):
                 redacted_pairs.append((k, redact_secret(v)))
                 changed = True
             else:
@@ -158,6 +170,15 @@ def redact_args(args: list[str]) -> list[str]:
                 result.append(f"{flag_part}={redact_text(val_part)}")
             i += 1
             continue
+
+        # Header-style argument: `"X-Api-Key: secret"` or `"Authorization: Bearer ..."`
+        hdr_m = _HEADER_KV_RE.match(arg)
+        if hdr_m and "://" not in arg:
+            hname, sep, hval = hdr_m.group(1), hdr_m.group(2), hdr_m.group(3)
+            if SENSITIVE_KEY_RE.search(hname) and not _is_env_placeholder_like(hval):
+                result.append(f"{hname}{sep}{redact_secret(hval)}")
+                i += 1
+                continue
 
         # Standalone URL or token argument
         if "://" in arg:

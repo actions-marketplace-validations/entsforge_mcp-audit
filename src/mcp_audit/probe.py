@@ -7,7 +7,9 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -21,11 +23,113 @@ from mcp_audit.redaction import redact_text
 from mcp_audit.tokens import estimate_tool_schema_tokens
 
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+MAX_MESSAGE_BYTES = 4 * 1024 * 1024  # 4 MiB cap against hostile OOM responses
 _ENV_INTERP_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+# Minimal OS environment variables needed to spawn interpreters (python/node/npx/uvx)
+# without leaking ambient developer secrets (AWS/OpenAI/GitHub tokens) to child servers.
+_SAFE_BASE_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "COMMONPROGRAMFILES",
+        "USER",
+        "USERNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "NO_COLOR",
+        "PYTHONUTF8",
+        "PYTHONIOENCODING",
+        "NODE_PATH",
+        "UV_CACHE_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+    }
+)
 
 
 def _interpolate_env_str(value: str, env_map: dict[str, str]) -> str:
     return _ENV_INTERP_RE.sub(lambda m: env_map.get(m.group(1), m.group(0)), value)
+
+
+def build_stdio_env(server: ServerConfig, *, inherit_env: bool = False) -> dict[str, str]:
+    """Build subprocess environment for stdio probing.
+
+    By default, passes only minimal OS variables plus variables explicitly declared or
+    referenced in `server.env`, preventing ambient host secrets from leaking to servers.
+    """
+    host_env = dict(os.environ)
+    if inherit_env:
+        env = dict(host_env)
+    else:
+        env = {k: v for k, v in host_env.items() if k.upper() in _SAFE_BASE_ENV_KEYS}
+
+    for k, v in server.env.items():
+        env[k] = _interpolate_env_str(v, host_env)
+    return env
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate a spawned stdio server and its child processes cleanly."""
+    with contextlib.suppress(Exception):
+        if proc.stdin:
+            proc.stdin.close()
+
+    if proc.poll() is not None:
+        return
+
+    if sys.platform == "win32":
+        with contextlib.suppress(Exception):
+            proc.terminate()
+            proc.wait(timeout=1.0)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=3.0,
+                )
+            with contextlib.suppress(Exception):
+                proc.kill()
+                proc.wait(timeout=1.0)
+    else:
+        with contextlib.suppress(Exception):
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=1.5)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=1.0)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP redirects during probing to mitigate SSRF and header leakage."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirect ({code}) blocked for SSRF safety",
+            headers,
+            fp,
+        )
 
 
 class _StdioJsonRpcClient:
@@ -35,6 +139,7 @@ class _StdioJsonRpcClient:
         self._proc = proc
         self._messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._stderr_lines: list[str] = []
+        self._reader_error: str | None = None
         self._next_id = 1
 
         self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
@@ -45,9 +150,12 @@ class _StdioJsonRpcClient:
     def _read_stderr(self) -> None:
         assert self._proc.stderr is not None
         try:
-            for raw in self._proc.stderr:
+            while len(self._stderr_lines) < 20:
+                raw = self._proc.stderr.readline(4096)
+                if not raw:
+                    break
                 line = raw.decode("utf-8", errors="replace").strip()
-                if line and len(self._stderr_lines) < 20:
+                if line:
                     self._stderr_lines.append(line)
         except Exception:
             pass
@@ -57,9 +165,15 @@ class _StdioJsonRpcClient:
         stream = self._proc.stdout
         try:
             while True:
-                line = stream.readline()
+                line = stream.readline(MAX_MESSAGE_BYTES + 1)
                 if not line:
                     break
+                if len(line) > MAX_MESSAGE_BYTES:
+                    self._reader_error = (
+                        f"Server stdout message exceeded {MAX_MESSAGE_BYTES} byte limit."
+                    )
+                    break
+
                 stripped = line.strip()
                 if not stripped:
                     continue
@@ -70,9 +184,14 @@ class _StdioJsonRpcClient:
                         length = int(stripped.split(b":", 1)[1].strip())
                     except ValueError:
                         continue
+                    if length < 0 or length > MAX_MESSAGE_BYTES:
+                        self._reader_error = (
+                            f"Server declared unsafe Content-Length ({length} bytes; limit {MAX_MESSAGE_BYTES})."
+                        )
+                        break
                     # Consume headers until blank line
                     while True:
-                        hdr = stream.readline()
+                        hdr = stream.readline(4096)
                         if not hdr or hdr in (b"\r\n", b"\n"):
                             break
                     body = stream.read(length)
@@ -125,9 +244,13 @@ class _StdioJsonRpcClient:
             try:
                 msg = self._messages.get(timeout=remaining)
             except queue.Empty as exc:
-                raise TimeoutError(f"Timed out waiting for response to `{method}` ({timeout:.1f}s)") from exc
+                raise TimeoutError(
+                    f"Timed out waiting for response to `{method}` ({timeout:.1f}s)"
+                ) from exc
 
             if msg is None:
+                if self._reader_error:
+                    raise RuntimeError(self._reader_error)
                 stderr_hint = "; ".join(self._stderr_lines[-3:])
                 extra = f" (stderr: {stderr_hint})" if stderr_hint else ""
                 raise RuntimeError(f"Server closed stdout while awaiting `{method}`{extra}")
@@ -177,7 +300,7 @@ def _extract_tools(raw_tools: list[Any]) -> list[ToolInfo]:
     return tools
 
 
-def _probe_stdio(server: ServerConfig, timeout: float) -> ProbeResult:
+def _probe_stdio(server: ServerConfig, timeout: float, *, inherit_env: bool = False) -> ProbeResult:
     start = time.perf_counter()
     if not server.command:
         return ProbeResult(
@@ -189,25 +312,28 @@ def _probe_stdio(server: ServerConfig, timeout: float) -> ProbeResult:
             error="Missing stdio command.",
         )
 
-    env = dict(os.environ)
-    for k, v in server.env.items():
-        env[k] = _interpolate_env_str(v, env)
+    env = build_stdio_env(server, inherit_env=inherit_env)
 
     cwd = str(Path(server.cwd).expanduser()) if server.cwd else str(server.source_file.parent)
     if not Path(cwd).is_dir():
         cwd = str(Path.cwd())
 
     cmd = [server.command, *server.args]
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "env": env,
+        "cwd": cwd,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
     proc: subprocess.Popen[bytes] | None = None
     try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            cwd=cwd,
-        )
+        proc = subprocess.Popen(cmd, **popen_kwargs)
         client = _StdioJsonRpcClient(proc)
 
         init_res = client.request(
@@ -229,7 +355,6 @@ def _probe_stdio(server: ServerConfig, timeout: float) -> ProbeResult:
             try:
                 tools_res = client.request("tools/list", params, timeout=timeout)
             except RuntimeError as exc:
-                # Some minimal MCP servers expose only resources/prompts
                 if "not found" in str(exc).lower() or "not supported" in str(exc).lower():
                     break
                 raise
@@ -288,21 +413,7 @@ def _probe_stdio(server: ServerConfig, timeout: float) -> ProbeResult:
         )
     finally:
         if proc is not None:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=1.5)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
+            _terminate_process_tree(proc)
 
 
 def _parse_http_jsonrpc_body(content_type: str, body: bytes) -> dict[str, Any]:
@@ -348,6 +459,7 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
     for k, v in server.headers.items():
         base_headers[k] = _interpolate_env_str(v, env_map)
 
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     session_id: str | None = None
 
     def _post(payload: dict[str, Any]) -> dict[str, Any]:
@@ -361,12 +473,14 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
             headers=hdrs,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             sid = resp.headers.get("Mcp-Session-Id")
             if sid:
                 session_id = sid
             ctype = resp.headers.get("Content-Type", "application/json")
-            raw = resp.read()
+            raw = resp.read(MAX_MESSAGE_BYTES + 1)
+            if len(raw) > MAX_MESSAGE_BYTES:
+                raise RuntimeError(f"HTTP response exceeded {MAX_MESSAGE_BYTES} byte limit.")
             if not raw.strip():
                 return {}
             msg = _parse_http_jsonrpc_body(ctype, raw)
@@ -444,10 +558,15 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
         )
 
 
-def probe_server(server: ServerConfig, *, timeout: float = 8.0) -> ProbeResult:
+def probe_server(
+    server: ServerConfig,
+    *,
+    timeout: float = 8.0,
+    inherit_env: bool = False,
+) -> ProbeResult:
     """Live-probe one MCP server (stdio or Streamable HTTP)."""
     if server.transport == "stdio":
-        return _probe_stdio(server, timeout=timeout)
+        return _probe_stdio(server, timeout=timeout, inherit_env=inherit_env)
     if server.transport == "http":
         return _probe_http(server, timeout=timeout)
     return ProbeResult(

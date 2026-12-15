@@ -5,6 +5,17 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-15
+
+### Security & Hardening
+- **Minimal stdio environment isolation by default**: `probe` now passes only essential OS variables plus variables explicitly declared in `server.env`, preventing ambient host secrets (`AWS_*`, `OPENAI_API_KEY`, `GITHUB_TOKEN`) from leaking to probed child processes (opt into full inheritance via `--inherit-env`).
+- **Response size caps & SSRF redirect blocking**: Enforced a 4 MiB cap on stdio `readline()` / `Content-Length` / HTTP responses to prevent hostile OOM crashes, blocked HTTP 3xx redirects during probing, and added cross-platform process-tree cleanup.
+- **Additional redaction & detection fixes**: Mask and detect `Header-Name: value` CLI args (`-H "X-Api-Key: ..."`), URL `?key=...` query secrets, and `..` path-traversal arguments (`/Users/alice/projects/../..`).
+- **String-aware JSONC trailing-comma stripping**: Fixed `strip_jsonc()` so `, ]` and `, }` inside JSON string literals are never corrupted.
+- **Explicit policy errors & target-dir loading**: Malformed `.mcp-audit.toml` now fails loudly with exit code 2 instead of silently falling back to defaults, and single-target scans load policy from the target directory.
+- **Accurate SARIF line numbers**: Map SARIF `region.startLine` to the actual line where each server entry is defined in JSON/TOML.
+- **Reproducible `demo.gif`**: Updated Scene 2 to display the exact command producing the shown output.
+
 ## [0.2.3] - 2026-12-15
 
 ### Security & Bug Fixes

@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from mcp_audit.baseline import build_baseline, compare_baseline
 from mcp_audit.cli import main
-from mcp_audit.models import ConfigFile, ProbeResult, ServerConfig, ToolInfo
+from mcp_audit.discovery import strip_jsonc
+from mcp_audit.formatters import format_sarif
+from mcp_audit.models import (
+    AuditReport,
+    ConfigFile,
+    Finding,
+    ProbeResult,
+    ServerConfig,
+    Severity,
+    ToolInfo,
+)
 from mcp_audit.probe import probe_server
 from mcp_audit.redaction import redact_args, redact_secret, redact_url
 from mcp_audit.rules import evaluate_probe_results, run_static_audit
@@ -333,3 +344,178 @@ def test_http_probe_follows_tools_list_pagination() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_stdio_probe_isolates_ambient_host_secrets_by_default(tmp_path: Path, monkeypatch) -> None:
+    """Ambient host secrets must NOT leak to stdio children unless explicitly passed or --inherit-env."""
+    monkeypatch.setenv("MCP_AUDIT_SECRET_AMBIENT", "SHOULD_NOT_LEAK_999")
+    monkeypatch.setenv("MCP_AUDIT_DECLARED", "ALLOWED_VAL_123")
+
+    child = tmp_path / "echo_env.py"
+    child.write_text(
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    if m.get('id') is None: continue\n"
+        "    if m['method'] == 'initialize':\n"
+        "        res = {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}, "
+        "'serverInfo': {'ambient': os.environ.get('MCP_AUDIT_SECRET_AMBIENT', ''), "
+        "'declared': os.environ.get('MCP_AUDIT_DECLARED', '')}}\n"
+        "    else:\n"
+        "        res = {'tools': []}\n"
+        "    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': res}), flush=True)\n",
+        encoding="utf-8",
+    )
+    srv = ServerConfig(
+        name="env-check",
+        source_file=tmp_path / ".mcp.json",
+        client="generic",
+        scope="explicit",
+        transport="stdio",
+        command=sys.executable,
+        args=[str(child)],
+        env={"MCP_AUDIT_DECLARED": "${MCP_AUDIT_DECLARED}"},
+    )
+
+    isolated = probe_server(srv, timeout=5.0, inherit_env=False)
+    assert isolated.ok is True
+    assert isolated.server_info["ambient"] == ""
+    assert isolated.server_info["declared"] == "ALLOWED_VAL_123"
+
+    inherited = probe_server(srv, timeout=5.0, inherit_env=True)
+    assert inherited.ok is True
+    assert inherited.server_info["ambient"] == "SHOULD_NOT_LEAK_999"
+
+
+def test_http_probe_blocks_redirects_and_stdio_blocks_oversized_content_length(tmp_path: Path) -> None:
+    """HTTP redirects are blocked (SSRF defense) and huge stdio Content-Length is rejected safely."""
+    class _RedirectHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        http_srv = ServerConfig(
+            name="redir",
+            source_file=tmp_path / ".mcp.json",
+            client="generic",
+            scope="explicit",
+            transport="http",
+            url=f"http://127.0.0.1:{port}/mcp",
+        )
+        res = probe_server(http_srv, timeout=5.0)
+        assert res.ok is False
+        assert "redirect" in (res.error or "").lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Hostile Content-Length header on stdio
+    huge = tmp_path / "huge.py"
+    huge.write_text(
+        "import sys\n"
+        "sys.stdin.readline()\n"
+        "sys.stdout.write('Content-Length: 9999999999\\r\\n\\r\\n')\n"
+        "sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    stdio_srv = ServerConfig(
+        name="huge",
+        source_file=tmp_path / ".mcp.json",
+        client="generic",
+        scope="explicit",
+        transport="stdio",
+        command=sys.executable,
+        args=[str(huge)],
+    )
+    res2 = probe_server(stdio_srv, timeout=5.0)
+    assert res2.ok is False
+    assert "Content-Length" in (res2.error or "")
+
+
+def test_header_arg_redaction_url_key_path_traversal_and_jsonc_strings() -> None:
+    # 1. Header arg redaction + MA001
+    assert redact_args(["-H", "X-Api-Key: supersecret999"]) == ["-H", "X-Api-Key: ****"]
+    assert "mysecretvalue12345" not in redact_url("https://api.example.com/mcp?key=mysecretvalue12345")
+
+    cfg = ConfigFile(
+        path=Path("/tmp/.mcp.json"),
+        client="generic",
+        scope="workspace",
+        servers=[
+            ServerConfig(
+                name="hdr-arg",
+                source_file=Path("/tmp/.mcp.json"),
+                client="generic",
+                scope="workspace",
+                transport="stdio",
+                command="python",
+                args=["-H", "X-Api-Key: supersecret999"],
+            ),
+            ServerConfig(
+                name="qkey",
+                source_file=Path("/tmp/.mcp.json"),
+                client="generic",
+                scope="workspace",
+                transport="http",
+                url="https://api.example.com/mcp?key=mysecretvalue12345",
+            ),
+            ServerConfig(
+                name="traversal",
+                source_file=Path("/tmp/.mcp.json"),
+                client="generic",
+                scope="workspace",
+                transport="stdio",
+                command="python",
+                args=["/Users/alice/projects/../.."],
+            ),
+        ],
+    )
+    findings = run_static_audit([cfg])
+    ma001 = {f.server_name for f in findings if f.rule_id == "MA001"}
+    ma003 = {f.server_name for f in findings if f.rule_id == "MA003"}
+    assert {"hdr-arg", "qkey"} <= ma001
+    assert "traversal" in ma003
+
+    # 2. strip_jsonc must NOT corrupt `, ]` or `, }` inside string literals
+    valid = json.dumps({"mcpServers": {"s": {"command": "python", "args": ["-c", "x=[1, ]", "y={a, }"]}}})
+    assert strip_jsonc(valid) == valid
+
+
+def test_invalid_policy_fails_loudly_and_sarif_uses_real_line_number(tmp_path: Path, capsys) -> None:
+    (tmp_path / ".mcp-audit.toml").write_text("ignore_rules = [BROKEN TOML\n", encoding="utf-8")
+    cfg = tmp_path / ".mcp.json"
+    cfg.write_text(
+        '{\n  "mcpServers": {\n    "first": {"command": "python"},\n    "second": {"url": "http://remote.example.com/mcp"}\n  }\n}\n',
+        encoding="utf-8",
+    )
+
+    # Broken .mcp-audit.toml in target directory must exit 2 instead of silently falling back
+    assert main(["scan", str(cfg), "--no-user"]) == 2
+    assert "Invalid policy file" in capsys.readouterr().err
+
+    # SARIF locates exact line 4 for `second`
+    report = AuditReport(
+        configs=[ConfigFile(path=cfg, client="claude-code", scope="workspace")],
+        findings=[
+            Finding(
+                rule_id="MA004",
+                severity=Severity.HIGH,
+                title="HTTP",
+                message="Cleartext HTTP",
+                remediation="Use HTTPS",
+                source_file=cfg,
+                server_name="second",
+            )
+        ],
+    )
+    sarif = json.loads(format_sarif(report))
+    assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 4

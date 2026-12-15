@@ -64,7 +64,7 @@ mcp-audit init
 ```
 
 > [!WARNING]
-> **`scan` is 100% static** and never runs any server code. **`probe` (and `scan --probe`) actually spawns configured stdio processes and connects to HTTP endpoints.** Always preview commands with `mcp-audit probe --dry-run` first, and only run `probe` against servers you trust or inside a sandbox/container.
+> **`scan` is 100% static** and never runs any server code. **`probe` (and `scan --probe`) actually spawns configured stdio processes and connects to HTTP endpoints.** By default, stdio probing isolates host environment variables (pass `--inherit-env` only if needed) and HTTP probing blocks redirects. Always preview with `mcp-audit probe --dry-run` first, and only run `probe` against servers you trust or inside a sandbox/container.
 
 ### Example Output
 
@@ -180,7 +180,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.3
+    rev: v0.2.4
     hooks:
       - id: mcp-audit
 ```

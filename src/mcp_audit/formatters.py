@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -246,6 +247,36 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
     return "\n".join(lines)
 
 
+def _find_server_line(
+    source_file: Path | None,
+    server_name: str | None,
+    file_cache: dict[Path, list[str]],
+) -> int:
+    """Locate the 1-based line number where `server_name` is defined in `source_file`."""
+    if not source_file or not server_name:
+        return 1
+    lines = file_cache.get(source_file)
+    if lines is None:
+        try:
+            lines = source_file.read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
+            lines = []
+        file_cache[source_file] = lines
+
+    if not lines:
+        return 1
+
+    escaped = re.escape(server_name)
+    json_key_re = re.compile(rf'"{escaped}"\s*:')
+    toml_tbl_re = re.compile(rf'^\s*\[mcp_servers\.(?:"{escaped}"|{escaped})\]')
+    name_prop_re = re.compile(rf'"name"\s*:\s*"{escaped}"')
+
+    for idx, line in enumerate(lines, start=1):
+        if json_key_re.search(line) or toml_tbl_re.search(line) or name_prop_re.search(line):
+            return idx
+    return 1
+
+
 def format_sarif(report: AuditReport) -> str:
     """Render report as SARIF 2.1.0 for GitHub Code Scanning & CI tools."""
     rules: list[dict[str, Any]] = []
@@ -275,9 +306,11 @@ def format_sarif(report: AuditReport) -> str:
             }
         )
 
+    file_cache: dict[Path, list[str]] = {}
     results: list[dict[str, Any]] = []
     for f in report.findings:
         uri = _short_path(f.source_file).replace("\\", "/") if f.source_file else "mcp-config"
+        start_line = _find_server_line(f.source_file, f.server_name, file_cache)
         result: dict[str, Any] = {
             "ruleId": f.rule_id,
             "level": f.severity.sarif_level,
@@ -292,7 +325,7 @@ def format_sarif(report: AuditReport) -> str:
                 {
                     "physicalLocation": {
                         "artifactLocation": {"uri": uri},
-                        "region": {"startLine": 1},
+                        "region": {"startLine": start_line},
                     }
                 }
             ],
