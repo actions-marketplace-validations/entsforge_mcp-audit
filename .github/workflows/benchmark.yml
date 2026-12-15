@@ -30,7 +30,7 @@ jobs:
           from mcp_audit.rules import evaluate_probe_results
           from mcp_audit.tokens import estimate_tool_schema_tokens
 
-          cfg = parse_config_file(Path("examples/benchmark_20.mcp.json"), "generic", "explicit")
+          cfg = parse_config_file(Path("examples/benchmark_20.mcp.json"), client="generic", scope="explicit")
           enc100 = tiktoken.get_encoding("cl100k_base")
           enc200 = tiktoken.get_encoding("o200k_base")
 
