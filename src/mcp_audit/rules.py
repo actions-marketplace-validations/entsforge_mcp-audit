@@ -661,7 +661,38 @@ def _extract_runner_package(command: str, args: list[str]) -> tuple[str, str] | 
 
     # Check explicit package flags first (`uvx --from pkg==1.0.0 cmd`, `npx -p pkg@1.0.0 cmd`)
     pkg_flags = {"-p", "--package", "--from"}
-    other_value_flags = {"--python", "--with", "--index-url"}
+    other_value_flags = {
+        # uvx / uv tool run value flags
+        "--python",
+        "--python-preference",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--index",
+        "--index-url",
+        "--extra-index-url",
+        "--default-index",
+        "--find-links",
+        "-f",
+        "--prerelease",
+        "--resolution",
+        "--exclude-newer",
+        "--directory",
+        "--project",
+        "--constraints",
+        "--overrides",
+        "--config-file",
+        "--cache-dir",
+        "--refresh-package",
+        # npx / pnpx / bunx value flags
+        "--registry",
+        "--cache",
+        "--userconfig",
+        "--prefix",
+        "--cwd",
+        "--shell",
+        "-c",
+    }
 
     i = 0
     positional: str | None = None

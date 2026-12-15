@@ -5,6 +5,16 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.7] - 2026-12-15
+
+### Added
+- **Token Budget Savings profiler (`probe`)**: Shows each server's `MCP %` share of total tool-schema tokens, an ASCII proportion bar, and exact per-server savings when disabled (e.g. `Disabling aws-docs cuts MCP schema tokens by 78.7% (-4,659t, freeing 3.6% of 128k context)`) across Terminal, Markdown, and JSON (`token_profile`) outputs.
+- **Real-world validation & false-positive log (`docs/FALSE_POSITIVES.md`)**: Tracks official MCP servers tested live (`mcp-server-time`, `mcp-server-fetch`, `markitdown-mcp`, `awslabs.aws-documentation-mcp-server`, `mcp-server-git`), fixed false positives, and intentional heuristic boundaries.
+
+### Bug Fixes
+- **Fixed `MA002` false positive on `uvx` / `npx` value flags**: Expanded space-separated value flags (`--prerelease`, `--resolution`, `--extra-index-url`, `--registry`, `--directory`, etc.) so commands like `uvx --prerelease allow markitdown-mcp==0.0.1a9` no longer flag `allow` as an unpinned package.
+- **Fixed truncated stdio crash `stderr` in `probe.py`**: Switched stderr buffering from first-20-lines to a rolling 40-line tail, joined the stderr reader thread on stdout EOF, and prioritized exception/error lines so long Python tracebacks always report the root cause.
+
 ## [0.2.6] - 2026-12-15
 
 ### Security & Bug Fixes

@@ -140,8 +140,9 @@ Passing `mcp-audit` **does not guarantee an MCP server is safe**. Treat it as a 
 - **Live probing executes servers:** `probe` spawns local stdio commands and sends HTTP requests to perform the MCP handshake. Do not run `probe` on untrusted third-party servers outside an isolated sandbox—use `scan` or `probe --dry-run` first.
 - **`MA101` is heuristic, not semantic:** Pattern matching catches common prompt-injection directives, malicious HTML comments, and invisible Unicode tag smuggling, but cannot reliably detect subtle obfuscation or multi-tool toxic flows. Review untrusted server source code directly.
 - **`MA106` tracks exposed schemas only:** Baseline diffing hashes tool names, descriptions, and JSON schemas. If a server changes internal implementation code while keeping the exact same tool schema, `MA106` will not see it.
-- **Token counts & default thresholds are estimates:** Token numbers approximate per-turn schema overhead for comparing servers (clients that lazy-load tools may send fewer schemas per turn). Default limits (`3,000` tokens/server, `25` tools, `3000ms`) are starting points—adjust them to fit your workflow via `.mcp-audit.toml`.
+- **Token counts & default thresholds are estimates:** Token numbers approximate per-turn schema overhead for comparing servers and estimating per-server savings if disabled (clients that lazy-load tools may send fewer schemas per turn). Default limits (`3,000` tokens/server, `25` tools, `3000ms`) are starting points—adjust them to fit your workflow via `.mcp-audit.toml`.
 - **Client scope:** Codex support targets local Codex CLI `config.toml` files (`[mcp_servers.*]`), not hosted ChatGPT web connectors.
+- **False positives & real-world validation:** See [docs/FALSE_POSITIVES.md](https://github.com/entsforge/mcp-audit/blob/main/docs/FALSE_POSITIVES.md) for tested official MCP servers, resolved false positives, and intentional heuristic boundaries.
 
 ## Supported Clients
 
@@ -180,7 +181,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.6
+    rev: v0.2.7
     hooks:
       - id: mcp-audit
 ```

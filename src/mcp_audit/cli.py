@@ -241,7 +241,7 @@ def _render_report(
     quiet: bool = False,
 ) -> str:
     if fmt == "json":
-        return format_json(report)
+        return format_json(report, context_window=context_window)
     if fmt == "markdown":
         return format_markdown(report, context_window=context_window)
     if fmt == "sarif":

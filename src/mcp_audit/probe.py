@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -132,13 +133,46 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
+_STDERR_ERROR_LINE_RE = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit)\b|error:|fatal:|critical:|hint:)",
+    re.IGNORECASE,
+)
+
+
+def _summarize_stderr(lines: list[str], *, max_chars: int = 320) -> str:
+    """Extract the most diagnostic stderr lines (preferring exception/error lines over noisy tails)."""
+    if not lines:
+        return ""
+    picked: list[str] = []
+    # Prefer the last exception/error/fatal line plus any trailing hint/cause line
+    error_indices = [i for i, ln in enumerate(lines) if _STDERR_ERROR_LINE_RE.match(ln)]
+    if error_indices:
+        # Include the primary exception line and up to 1 additional distinct error/hint line
+        last_err_idx = error_indices[-1]
+        if len(error_indices) >= 2 and lines[last_err_idx].lower().startswith("hint:"):
+            picked.append(lines[error_indices[-2]])
+            picked.append(lines[last_err_idx])
+        else:
+            # Find the last actual exception line (not just a hint) if followed by detail
+            picked.append(lines[last_err_idx])
+            if last_err_idx + 1 < len(lines) and not lines[last_err_idx + 1].startswith(("-", "File ")):
+                picked.append(lines[last_err_idx + 1])
+    else:
+        picked = lines[-3:]
+
+    summary = "; ".join(picked)
+    if len(summary) > max_chars:
+        summary = summary[: max_chars - 3] + "..."
+    return summary
+
+
 class _StdioJsonRpcClient:
     """Minimal JSON-RPC 2.0 client over stdio supporting NDJSON and Content-Length framing."""
 
     def __init__(self, proc: subprocess.Popen[bytes]) -> None:
         self._proc = proc
         self._messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
-        self._stderr_lines: list[str] = []
+        self._stderr_lines: deque[str] = deque(maxlen=40)
         self._reader_error: str | None = None
         self._next_id = 1
 
@@ -150,10 +184,12 @@ class _StdioJsonRpcClient:
     def _read_stderr(self) -> None:
         assert self._proc.stderr is not None
         try:
-            while len(self._stderr_lines) < 20:
+            lines_read = 0
+            while lines_read < 500:
                 raw = self._proc.stderr.readline(4096)
                 if not raw:
                     break
+                lines_read += 1
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line:
                     self._stderr_lines.append(line)
@@ -251,7 +287,8 @@ class _StdioJsonRpcClient:
             if msg is None:
                 if self._reader_error:
                     raise RuntimeError(self._reader_error)
-                stderr_hint = "; ".join(self._stderr_lines[-3:])
+                self._stderr_thread.join(timeout=0.4)
+                stderr_hint = _summarize_stderr(list(self._stderr_lines))
                 extra = f" (stderr: {stderr_hint})" if stderr_hint else ""
                 raise RuntimeError(f"Server closed stdout while awaiting `{method}`{extra}")
 

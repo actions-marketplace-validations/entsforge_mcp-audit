@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from mcp_audit.models import ProbeResult, ToolInfo
 from mcp_audit.tokens import (
+    build_token_profile,
     context_window_percent,
     estimate_text_tokens,
     estimate_tool_schema_tokens,
+    render_share_bar,
 )
 
 
@@ -38,3 +43,49 @@ def test_estimate_tool_schema_tokens_scales_with_complexity() -> None:
 def test_context_window_percent() -> None:
     assert round(context_window_percent(12_800, 128_000), 2) == 10.0
     assert context_window_percent(100, 0) == 0.0
+
+
+def test_build_token_profile_and_share_bar() -> None:
+    probes = [
+        ProbeResult(
+            server_name="small",
+            source_file=Path(".mcp.json"),
+            transport="stdio",
+            ok=True,
+            latency_ms=100.0,
+            tools=[ToolInfo(name="ping", description="Ping", estimated_tokens=500)],
+            total_schema_tokens=500,
+        ),
+        ProbeResult(
+            server_name="heavy",
+            source_file=Path(".mcp.json"),
+            transport="stdio",
+            ok=True,
+            latency_ms=200.0,
+            tools=[ToolInfo(name="search", description="Search", estimated_tokens=4500)],
+            total_schema_tokens=4500,
+        ),
+        ProbeResult(
+            server_name="broken",
+            source_file=Path(".mcp.json"),
+            transport="stdio",
+            ok=False,
+            latency_ms=50.0,
+            error="crashed",
+        ),
+    ]
+    profile = build_token_profile(probes, context_window=100_000)
+    assert profile["total_schema_tokens"] == 5000
+    assert profile["probed_ok_servers"] == 2
+    assert profile["total_context_pct"] == 5.0
+    assert [s["server_name"] for s in profile["servers"]] == ["heavy", "small"]
+    assert profile["servers"][0]["mcp_share_pct"] == 90.0
+    assert profile["servers"][0]["savings_if_disabled"] == {
+        "tokens": 4500,
+        "mcp_overhead_reduction_pct": 90.0,
+        "context_window_freed_pct": 4.5,
+        "remaining_mcp_tokens": 500,
+    }
+    assert render_share_bar(90.0, width=20) == "[##################--]"
+    assert render_share_bar(0.5, width=20) == "[#-------------------]"
+    assert render_share_bar(0.0, width=20) == "[--------------------]"

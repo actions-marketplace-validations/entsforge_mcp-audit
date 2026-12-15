@@ -11,7 +11,7 @@ from pathlib import Path
 from mcp_audit.baseline import build_baseline, compare_baseline
 from mcp_audit.cli import main
 from mcp_audit.discovery import strip_jsonc
-from mcp_audit.formatters import format_sarif
+from mcp_audit.formatters import format_json, format_markdown, format_sarif, format_table
 from mcp_audit.models import (
     AuditReport,
     ConfigFile,
@@ -734,4 +734,111 @@ def test_v026_url_path_camelcase_key_basic_auth_json_and_token_file_exclusion(tm
     assert is_sensitive_key_name("password-path") is False
     assert is_sensitive_key_name("sort_key") is False
     assert redact_text("Basic auth and Token limit exceeded") == "Basic auth and Token limit exceeded"
+
+
+def test_v027_uvx_value_flags_stderr_traceback_and_token_savings_output(tmp_path: Path) -> None:
+    """Verify v0.2.7 real-world fixes: uvx --prerelease allow, long stderr tracebacks, and token savings report."""
+    # 1. `uvx --prerelease allow markitdown-mcp==0.0.1a9` must NOT false-positive on `allow`
+    cfg = ConfigFile(
+        path=tmp_path / ".mcp.json",
+        client="claude-code",
+        scope="workspace",
+        servers=[
+            ServerConfig(
+                name="markitdown-pinned",
+                source_file=tmp_path / ".mcp.json",
+                client="claude-code",
+                scope="workspace",
+                transport="stdio",
+                command="uvx",
+                args=["--prerelease", "allow", "markitdown-mcp==0.0.1a9"],
+            ),
+            ServerConfig(
+                name="markitdown-unpinned",
+                source_file=tmp_path / ".mcp.json",
+                client="claude-code",
+                scope="workspace",
+                transport="stdio",
+                command="uvx",
+                args=["--prerelease", "allow", "markitdown-mcp"],
+            ),
+            ServerConfig(
+                name="npx-registry-pinned",
+                source_file=tmp_path / ".mcp.json",
+                client="claude-code",
+                scope="workspace",
+                transport="stdio",
+                command="npx",
+                args=["-y", "--registry", "https://registry.npmjs.org", "@scope/mcp-server@1.2.3"],
+            ),
+        ],
+    )
+    findings = run_static_audit([cfg])
+    ma002 = [f for f in findings if f.rule_id == "MA002"]
+    assert [f.server_name for f in ma002] == ["markitdown-unpinned"]
+    assert "markitdown-mcp" in ma002[0].message
+    assert "`allow`" not in ma002[0].message
+
+    # 2. Stdio crash with >25 lines of traceback must surface the final exception line cleanly
+    crasher = tmp_path / "long_crash.py"
+    crasher.write_text(
+        "import sys\n"
+        "for i in range(30):\n"
+        "    print(f'  File \"frame_{i}.py\", line {i}, in func', file=sys.stderr)\n"
+        "print('RuntimeError: Bad git executable on PATH', file=sys.stderr, flush=True)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    srv = ServerConfig(
+        name="long-crash",
+        source_file=tmp_path / ".mcp.json",
+        client="generic",
+        scope="explicit",
+        transport="stdio",
+        command=sys.executable,
+        args=[str(crasher)],
+    )
+    res = probe_server(srv, timeout=5.0)
+    assert res.ok is False
+    assert "RuntimeError: Bad git executable on PATH" in (res.error or "")
+
+    # 3. Token Budget Savings across table, markdown, and json
+    report = AuditReport(
+        configs=[cfg],
+        probes=[
+            ProbeResult(
+                server_name="aws-docs",
+                source_file=tmp_path / ".mcp.json",
+                transport="stdio",
+                ok=True,
+                latency_ms=1500.0,
+                tools=[ToolInfo(name="search_documentation", description="Search", estimated_tokens=4000)],
+                total_schema_tokens=4000,
+            ),
+            ProbeResult(
+                server_name="time",
+                source_file=tmp_path / ".mcp.json",
+                transport="stdio",
+                ok=True,
+                latency_ms=900.0,
+                tools=[ToolInfo(name="get_time", description="Time", estimated_tokens=1000)],
+                total_schema_tokens=1000,
+            ),
+        ],
+    )
+    table_out = format_table(report, color=False, context_window=100_000)
+    assert "MCP %" in table_out
+    assert "80.0%" in table_out
+    assert "Token Budget Savings (100k context)" in table_out
+    assert "Disabling `aws-docs` cuts MCP schema tokens by 80.0%" in table_out
+
+    md_out = format_markdown(report, context_window=100_000)
+    assert "| MCP % |" in md_out
+    assert "### Token Budget Savings" in md_out
+    assert "**-80.0%**" in md_out
+
+    json_out = json.loads(format_json(report, context_window=100_000))
+    assert json_out["token_profile"]["total_schema_tokens"] == 5000
+    assert json_out["token_profile"]["servers"][0]["server_name"] == "aws-docs"
+    assert json_out["token_profile"]["servers"][0]["savings_if_disabled"]["mcp_overhead_reduction_pct"] == 80.0
 

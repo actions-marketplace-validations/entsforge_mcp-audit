@@ -13,7 +13,7 @@ from mcp_audit import __version__
 from mcp_audit.models import AuditReport, ConfigFile, Finding, Severity
 from mcp_audit.redaction import redact_text, redact_value
 from mcp_audit.rules import RULES_REGISTRY
-from mcp_audit.tokens import context_window_percent
+from mcp_audit.tokens import build_token_profile, context_window_percent, render_share_bar
 
 
 def _safe_finding(finding: Finding) -> Finding:
@@ -136,11 +136,12 @@ def format_table(
 
     # Live probe breakdown
     if report.probes:
+        total_mcp_tokens = report.total_schema_tokens
         lines.append(_style("Live Probe & Token Budget", _ANSI_BOLD, color))
         lines.append(
-            f"  {'SERVER':<22} {'STATUS':<7} {'LATENCY':>9} {'TOOLS':>6} {'TOKENS':>9} {'CTX %':>7}"
+            f"  {'SERVER':<22} {'STATUS':<7} {'LATENCY':>9} {'TOOLS':>6} {'TOKENS':>9} {'CTX %':>7} {'MCP %':>7}"
         )
-        lines.append("  " + "-" * 66)
+        lines.append("  " + "-" * 74)
         for p in report.probes:
             status = _style("OK", _ANSI_GREEN, color) if p.ok else _style("FAIL", _ANSI_RED, color)
             status_pad = "OK     " if p.ok else "FAIL   "
@@ -149,9 +150,14 @@ def format_table(
             tools_str = str(len(p.tools)) if p.ok else "-"
             tok_str = f"~{p.total_schema_tokens:,}" if p.ok else "-"
             pct_str = f"{context_window_percent(p.total_schema_tokens, context_window):.1f}%" if p.ok else "-"
+            share_str = (
+                f"{(p.total_schema_tokens / total_mcp_tokens * 100.0):.1f}%"
+                if p.ok and total_mcp_tokens > 0
+                else ("0.0%" if p.ok else "-")
+            )
             name = p.server_name if len(p.server_name) <= 22 else p.server_name[:19] + "..."
             lines.append(
-                f"  {name:<22} {status_cell} {lat:>9} {tools_str:>6} {tok_str:>9} {pct_str:>7}"
+                f"  {name:<22} {status_cell} {lat:>9} {tools_str:>6} {tok_str:>9} {pct_str:>7} {share_str:>7}"
             )
             if p.ok and p.tools:
                 heaviest = sorted(p.tools, key=lambda t: -t.estimated_tokens)[:3]
@@ -160,6 +166,38 @@ def format_table(
             elif not p.ok and p.error:
                 lines.append(_style(f"    error: {p.error}", _ANSI_RED, color))
         lines.append("")
+
+        profile = build_token_profile(report.probes, context_window=context_window)
+        ranked_servers = [s for s in profile["servers"] if s["tokens"] > 0]
+        if ranked_servers:
+            ctx_label = f"{context_window // 1000}k" if context_window >= 1000 else str(context_window)
+            lines.append(_style(f"Token Budget Savings ({ctx_label} context)", _ANSI_BOLD, color))
+            lines.append(
+                f"  Total MCP overhead: ~{profile['total_schema_tokens']:,} tokens "
+                f"({profile['total_context_pct']:.1f}% of {ctx_label}) "
+                f"across {profile['probed_ok_servers']} server(s)"
+            )
+            for idx, entry in enumerate(ranked_servers[:5], start=1):
+                bar = render_share_bar(entry["mcp_share_pct"], width=20)
+                sname = entry["server_name"]
+                if len(sname) > 16:
+                    sname = sname[:13] + "..."
+                sav = entry["savings_if_disabled"]
+                red_str = f"-{sav['mcp_overhead_reduction_pct']:.1f}%"
+                lines.append(
+                    f"  #{idx} {sname:<16} {bar} "
+                    f"{red_str:>7} MCP "
+                    f"(-{sav['tokens']:,}t, frees {sav['context_window_freed_pct']:.1f}% ctx)"
+                )
+            top = ranked_servers[0]
+            top_sav = top["savings_if_disabled"]
+            tip = (
+                f"  Tip: Disabling `{top['server_name']}` cuts MCP schema tokens by "
+                f"{top_sav['mcp_overhead_reduction_pct']:.1f}% "
+                f"(-{top_sav['tokens']:,}t, freeing {top_sav['context_window_freed_pct']:.1f}% of {ctx_label} context)."
+            )
+            lines.append(_style(tip, _ANSI_CYAN, color))
+            lines.append("")
 
     # Findings list
     if not report.findings:
@@ -183,15 +221,17 @@ def format_table(
     return "\n".join(lines)
 
 
-def format_json(report: AuditReport) -> str:
+def format_json(report: AuditReport, *, context_window: int = 128_000) -> str:
     """Render report as formatted JSON."""
     data = report.to_dict()
     data["findings"] = [_safe_finding(f).to_dict() for f in report.findings]
-    payload = {
+    payload: dict[str, Any] = {
         "tool": "mcp-audit",
         "version": __version__,
         **data,
     }
+    if report.probes:
+        payload["token_profile"] = build_token_profile(report.probes, context_window=context_window)
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
@@ -225,24 +265,41 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
     lines.append("")
 
     if report.probes:
+        total_mcp_tokens = report.total_schema_tokens
         lines.extend(
             [
                 "### Live Probe & Token Budget",
                 "",
-                "| Server | Status | Latency | Tools | Est. Tokens | Context % |",
-                "| --- | --- | ---: | ---: | ---: | ---: |",
+                "| Server | Status | Latency | Tools | Est. Tokens | Context % | MCP % |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
         for p in report.probes:
             status = "OK" if p.ok else f"FAIL (`{p.error}`)"
             pct = context_window_percent(p.total_schema_tokens, context_window)
+            share_pct = (p.total_schema_tokens / total_mcp_tokens * 100.0) if total_mcp_tokens > 0 else 0.0
             lines.append(
                 f"| `{p.server_name}` | {status} | {p.latency_ms:.0f}ms | "
                 f"{len(p.tools) if p.ok else '-'} | "
                 f"{f'~{p.total_schema_tokens:,}' if p.ok else '-'} | "
-                f"{f'{pct:.1f}%' if p.ok else '-'} |"
+                f"{f'{pct:.1f}%' if p.ok else '-'} | "
+                f"{f'{share_pct:.1f}%' if p.ok else '-'} |"
             )
         lines.append("")
+
+        profile = build_token_profile(report.probes, context_window=context_window)
+        ranked_servers = [s for s in profile["servers"] if s["tokens"] > 0]
+        if ranked_servers:
+            ctx_label = f"{context_window // 1000}k" if context_window >= 1000 else str(context_window)
+            lines.extend(["### Token Budget Savings", ""])
+            for entry in ranked_servers[:5]:
+                sav = entry["savings_if_disabled"]
+                lines.append(
+                    f"- Disable `{entry['server_name']}` -> saves **~{sav['tokens']:,} tokens** "
+                    f"(**-{sav['mcp_overhead_reduction_pct']:.1f}%** of MCP overhead, "
+                    f"frees **{sav['context_window_freed_pct']:.1f}%** of {ctx_label} context)"
+                )
+            lines.append("")
 
     if not report.findings:
         lines.append("No issues detected.")

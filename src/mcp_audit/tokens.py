@@ -74,3 +74,56 @@ def context_window_percent(tokens: int, context_window: int = 128_000) -> float:
     if context_window <= 0:
         return 0.0
     return (tokens / context_window) * 100.0
+
+
+def render_share_bar(share_pct: float, *, width: int = 20) -> str:
+    """Render an ASCII proportion bar safe across all terminal encodings."""
+    clamped = max(0.0, min(100.0, share_pct))
+    filled = round((clamped / 100.0) * width)
+    if clamped > 0.0 and filled == 0:
+        filled = 1
+    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
+
+
+def build_token_profile(
+    probes: list[Any],
+    *,
+    context_window: int = 128_000,
+) -> dict[str, Any]:
+    """Compute per-server MCP token share and exact savings if each server is disabled."""
+    ok_probes = [p for p in probes if getattr(p, "ok", False)]
+    total_tokens = sum(int(getattr(p, "total_schema_tokens", 0)) for p in ok_probes)
+    total_ctx_pct = round(context_window_percent(total_tokens, context_window), 2)
+
+    ranked = sorted(
+        ok_probes,
+        key=lambda p: (-int(getattr(p, "total_schema_tokens", 0)), str(getattr(p, "server_name", "")).lower()),
+    )
+    servers: list[dict[str, Any]] = []
+    for p in ranked:
+        tokens = int(getattr(p, "total_schema_tokens", 0))
+        share = (tokens / total_tokens * 100.0) if total_tokens > 0 else 0.0
+        ctx_pct = context_window_percent(tokens, context_window)
+        servers.append(
+            {
+                "server_name": str(getattr(p, "server_name", "")),
+                "tool_count": len(getattr(p, "tools", [])),
+                "tokens": tokens,
+                "mcp_share_pct": round(share, 1),
+                "context_pct": round(ctx_pct, 2),
+                "savings_if_disabled": {
+                    "tokens": tokens,
+                    "mcp_overhead_reduction_pct": round(share, 1),
+                    "context_window_freed_pct": round(ctx_pct, 2),
+                    "remaining_mcp_tokens": max(0, total_tokens - tokens),
+                },
+            }
+        )
+
+    return {
+        "context_window": context_window,
+        "probed_ok_servers": len(ok_probes),
+        "total_schema_tokens": total_tokens,
+        "total_context_pct": total_ctx_pct,
+        "servers": servers,
+    }
