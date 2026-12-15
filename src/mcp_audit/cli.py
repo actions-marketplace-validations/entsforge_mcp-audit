@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -134,6 +135,11 @@ def _add_common_audit_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="With --format table, print only the summary header and severity counts.",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview which MCP servers and commands would be executed by live probing without launching them.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -263,6 +269,41 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
 
     findings = run_static_audit(configs, policy=policy)
     probes: list[ProbeResult] = []
+
+    if effective_probe and args.dry_run:
+        planned = []
+        for cfg in configs:
+            if cfg.parse_error:
+                continue
+            for srv in cfg.servers:
+                if srv.disabled or srv.name in policy.ignore_servers:
+                    continue
+                planned.append(
+                    {
+                        "server_name": srv.name,
+                        "transport": srv.transport,
+                        "target": srv.target_summary,
+                        "source_file": str(srv.source_file),
+                    }
+                )
+        if args.format == "json":
+            out_text = json.dumps({"dry_run": True, "servers": planned}, indent=2, ensure_ascii=False)
+        else:
+            lines = [
+                f"Dry run: {len(planned)} server(s) would be probed (no processes launched or requests sent).",
+                "",
+            ]
+            for item in planned:
+                lines.append(
+                    f"  - {item['server_name']} ({item['transport']}): {item['target']}  [{item['source_file']}]"
+                )
+            out_text = "\n".join(lines)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(out_text + "\n", encoding="utf-8")
+        else:
+            print(out_text)
+        return 0
 
     if effective_probe:
         for cfg in configs:

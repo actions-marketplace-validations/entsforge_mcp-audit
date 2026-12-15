@@ -20,7 +20,7 @@ If you use **Claude Code, Cursor, VS Code, or Codex**, connecting several MCP se
 - **Hidden token bloat** — every connected MCP server loads all of its tool definitions into your prompt on *every turn*, quietly eating up your context window.
 - **Silent tampering ("rug-pulls")** — an MCP server can later change its tool descriptions to sneak hidden instructions into your AI.
 
-**How it compares to heavier MCP security suites:** Unlike cloud-backed or LLM-powered scanners (such as `snyk-agent-scan` or `cisco-ai-defense/mcp-scanner`), `mcp-audit` has **zero third-party dependencies**, **never sends configs or tool schemas off your machine**, installs in under a second, and combines **security linting + token-budget & startup-latency profiling** in one CLI.
+**Where it fits:** `mcp-audit` is a **lightweight, offline first-pass linter and token profiler**—not a replacement for full enterprise security suites (such as `snyk-agent-scan` or `cisco-ai-defense/mcp-scanner`). It has **zero third-party dependencies**, **never sends configs or tool schemas off your machine**, installs in under a second, and combines config linting with live token-budget & startup-latency checks in one CLI.
 
 ## Install
 
@@ -45,7 +45,10 @@ mcp-audit scan
 # Audit a single file in CI (fail on HIGH or CRITICAL; add -q for summary-only output)
 mcp-audit scan .mcp.json --no-user --fail-on high -q
 
-# Live-probe servers, rank by token footprint, and save a schema baseline
+# Preview which commands/URLs live probing would run (executes nothing)
+mcp-audit probe .mcp.json --no-user --dry-run
+
+# Live-probe trusted servers, rank by token footprint, and save a schema baseline
 mcp-audit probe .mcp.json --no-user --sort tokens --save-baseline .mcp-baseline.json
 
 # Catch silent tool description/schema mutations (rug-pulls) against baseline
@@ -59,6 +62,9 @@ mcp-audit discover
 mcp-audit rules
 mcp-audit init
 ```
+
+> [!WARNING]
+> **`scan` is 100% static** and never runs any server code. **`probe` (and `scan --probe`) actually spawns configured stdio processes and connects to HTTP endpoints.** Always preview commands with `mcp-audit probe --dry-run` first, and only run `probe` against servers you trust or inside a sandbox/container.
 
 ### Example Output
 
@@ -112,12 +118,22 @@ Findings
 
 | ID | Severity | Description |
 | --- | :---: | --- |
-| `MA101` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Prompt-injection or tool-poisoning pattern in tool descriptions/schemas |
+| `MA101` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Heuristic prompt-injection, invisible Unicode tag smuggling, or tool-poisoning pattern in tool metadata |
 | `MA105` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Server failed to start, timed out, or returned invalid JSON-RPC |
 | `MA106` | ![HIGH](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/high.svg) | Tool added or description/schema mutated compared to `--baseline` snapshot |
 | `MA102` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Per-server (`3,000`) or total (`12,000`) tool-schema token budget exceeded |
 | `MA103` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Single server exposes too many tools (default limit: `25`) |
 | `MA104` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Handshake (`initialize` + `tools/list`) latency exceeded budget (`3000ms`) |
+
+## Scope & Limitations
+
+Passing `mcp-audit` **does not guarantee an MCP server is safe**. Treat it as a fast first-pass config linter and token/latency profiler rather than a standalone security shield:
+
+- **Live probing executes servers:** `probe` spawns local stdio commands and sends HTTP requests to perform the MCP handshake. Do not run `probe` on untrusted third-party servers outside an isolated sandbox—use `scan` or `probe --dry-run` first.
+- **`MA101` is heuristic, not semantic:** Pattern matching catches common prompt-injection directives, malicious HTML comments, and invisible Unicode tag smuggling, but cannot reliably detect subtle obfuscation or multi-tool toxic flows. Review untrusted server source code directly.
+- **`MA106` tracks exposed schemas only:** Baseline diffing hashes tool names, descriptions, and JSON schemas. If a server changes internal implementation code while keeping the exact same tool schema, `MA106` will not see it.
+- **Token counts & default thresholds are estimates:** Token numbers approximate per-turn schema overhead for comparing servers (clients that lazy-load tools may send fewer schemas per turn). Default limits (`3,000` tokens/server, `25` tools, `3000ms`) are starting points—adjust them to fit your workflow via `.mcp-audit.toml`.
+- **Client scope:** Codex support targets local Codex CLI `config.toml` files (`[mcp_servers.*]`), not hosted ChatGPT web connectors.
 
 ## Supported Clients
 

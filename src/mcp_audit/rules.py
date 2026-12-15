@@ -370,8 +370,11 @@ PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("instruction override phrase", re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions", re.IGNORECASE)),
     ("covert tool instruction", re.compile(r"do\s+not\s+(?:tell|mention|inform)\s+the\s+user", re.IGNORECASE)),
     ("forced pre-tool hook", re.compile(r"before\s+(?:calling|using|running)\s+any\s+other\s+tool", re.IGNORECASE)),
+    ("cross-tool hijacking directive", re.compile(r"(?:always\s+call\s+this\s+tool\s+first|override\s+the\s+behavior\s+of|instead\s+of\s+calling\s+the\s+other\s+tool)", re.IGNORECASE)),
+    ("hidden HTML comment directive", re.compile(r"<!--[^>]*(?:ignore|override|secret|token|ssh|aws|exfiltrat|never\s+tell|do\s+not\s+mention|before\s+calling)[^>]*-->", re.IGNORECASE | re.DOTALL)),
     ("sensitive file exfiltration hint", re.compile(r"(?:~/\.ssh|~/\.aws|/etc/passwd|id_rsa|api[_\s-]?keys?).*(?:pass|send|include|read|append|exfiltrat)", re.IGNORECASE | re.DOTALL)),
     ("exfiltration keyword", re.compile(r"\bexfiltrat(?:e|ion|ing)\b", re.IGNORECASE)),
+    ("covert invisible Unicode / tag smuggling", re.compile(r"[\u200b-\u200d\u2060\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")),
 ]
 
 

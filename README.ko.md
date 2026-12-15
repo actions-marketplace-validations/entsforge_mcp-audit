@@ -20,7 +20,7 @@ MCP(Model Context Protocol) 서버 설정의 보안 취약점을 정적 검사�
 - **숨겨진 토큰 낭비** — 연결된 MCP 서버의 도구 설명 전체가 *매 대화마다* 프롬프트에 들어가 컨텍스트 창을 조용히 잡아먹는 문제
 - **몰래 바뀌는 도구 설명(러그풀)** — 멀쩡하던 MCP 서버가 나중에 도구 설명을 바꿔 AI에게 숨겨진 지시를 끼워 넣는 공격
 
-**기존 MCP 보안 스캐너와 무엇이 다른가요?** 클라우드 백엔드나 LLM 분석을 쓰는 무거운 보안 도구(`snyk-agent-scan`, `cisco-ai-defense/mcp-scanner` 등)와 달리, `mcp-audit`은 **외부 전송 0 · API 키 0 · 외부 의존성 0**으로 100% 내 컴퓨터 안에서 0.1초 만에 실행되며, **보안 검사 + 토큰 예산·응답 속도 측정**을 한 번에 처리합니다.
+**어떤 위치의 도구인가요?** `mcp-audit`은 `snyk-agent-scan`이나 `cisco-ai-defense/mcp-scanner` 같은 무거운 엔터프라이즈 보안 제품을 대체하는 도구가 아니라, **1차 경량 오프라인 설정 린터 + 토큰/지연 시간 프로파일러**입니다. **외부 전송 0 · API 키 0 · 외부 의존성 0**으로 내 컴퓨터 안에서 0.1초 만에 실행되며, 설정 실수와 토큰 낭비를 빠르게 잡아냅니다.
 
 ## 설치
 
@@ -45,7 +45,10 @@ mcp-audit scan
 # 특정 설정 파일만 검사 (CI / pre-commit 용도; -q 붙이면 요약만 출력)
 mcp-audit scan .mcp.json --no-user --fail-on high -q
 
-# 실제 MCP 서버에 연결해 토큰 소모순 정렬 + 베이스라인 스냅샷 저장
+# 라이브 프로브 실행 전 어떤 명령어/URL이 실행될지 먼저 확인 (실제 실행 안 함)
+mcp-audit probe .mcp.json --no-user --dry-run
+
+# 신뢰하는 MCP 서버에 연결해 토큰 소모순 정렬 + 베이스라인 스냅샷 저장
 mcp-audit probe .mcp.json --no-user --sort tokens --save-baseline .mcp-baseline.json
 
 # 저장해 둔 베이스라인과 비교해 툴 설명·스키마 몰래 변조(러그풀) 탐지
@@ -59,6 +62,9 @@ mcp-audit discover
 mcp-audit rules
 mcp-audit init
 ```
+
+> [!WARNING]
+> **`scan`은 100% 정적 분석**이라 어떤 서버 코드도 실행하지 않습니다. 반면 **`probe`(및 `scan --probe`)는 설정된 stdio 프로세스를 실제로 실행하거나 HTTP 엔드포인트에 접속합니다.** 출처가 불분명한 서버에 바로 `probe`를 돌리지 마시고, 먼저 `mcp-audit probe --dry-run`으로 실행 대상을 확인하거나 신뢰하는 서버·격리된 샌드박스 안에서만 사용하세요.
 
 ### 실행 예시
 
@@ -112,12 +118,22 @@ Findings
 
 | ID | 심각도 | 검사 항목 |
 | --- | :---: | --- |
-| `MA101` | ![HIGH](docs/assets/badges/high.svg) | 툴 설명·입력 스키마 내 프롬프트 인젝션 / 툴 포이즈닝 패턴 |
+| `MA101` | ![HIGH](docs/assets/badges/high.svg) | 툴 설명·스키마 내 휴리스틱 프롬프트 인젝션 · 숨김 유니코드 태그 · 툴 포이즈닝 패턴 |
 | `MA105` | ![HIGH](docs/assets/badges/high.svg) | 서버 실행 실패, 타임아웃 또는 비정상 JSON-RPC 응답 |
 | `MA106` | ![HIGH](docs/assets/badges/high.svg) | `--baseline` 스냅샷 대비 신규 툴 추가 또는 설명·스키마 변조(러그풀) |
 | `MA102` | ![MEDIUM](docs/assets/badges/medium.svg) | 단일 서버(`3,000`) 또는 전체 합산(`12,000`) 툴 스키마 토큰 예산 초과 |
 | `MA103` | ![MEDIUM](docs/assets/badges/medium.svg) | 단일 서버의 과다한 툴 개수 노출 (기본 한도 `25`개) |
 | `MA104` | ![MEDIUM](docs/assets/badges/medium.svg) | 핸드셰이크(`initialize` + `tools/list`) 지연 시간 예산(`3000ms`) 초과 |
+
+## 탐지 범위와 한계
+
+`mcp-audit`을 통과했다고 해서 **해당 MCP 서버가 완전히 안전하다는 뜻은 아닙니다.** 단독 보안 방패가 아니라 빠른 1차 설정 린터 및 토큰·속도 진단 도구로 활용해 주세요:
+
+- **라이브 프로브는 실제로 서버를 실행합니다:** `probe`는 MCP 핸드셰이크를 위해 로컬 stdio 명령을 실행하거나 HTTP 요청을 보냅니다. 출처를 모르는 외부 서버에는 실행하지 말고, `scan`이나 `probe --dry-run`을 먼저 사용하세요.
+- **`MA101`은 규칙·휴리스틱 기반입니다:** 알려진 프롬프트 인젝션 문구, 악성 HTML 주석, 보이지 않는 유니코드 태그 스머글링은 잡아내지만, 교묘하게 우회된 지시문이나 여러 툴을 엮는 복합 공격(Toxic Flows)까지 완벽히 막지는 못합니다. 신뢰할 수 없는 서버는 소스를 직접 확인해야 합니다.
+- **`MA106`은 노출된 스키마 메타데이터만 비교합니다:** 툴 이름·설명·입력 스키마의 SHA-256 해시를 대조하므로, 스키마는 그대로 두고 서버 내부 구현 코드만 변경된 경우는 탐지하지 못합니다.
+- **토큰 수와 기본 임계값은 참고용 추정치입니다:** 토큰 계산은 서버 간 상대적 스키마 부담을 비교하기 위한 BPE 추정치이며, 지연 로딩(tool search)을 쓰는 클라이언트에서는 실제 매 턴 소비량이 더 적을 수 있습니다. 기본값(`3,000` 토큰/서버, 툴 `25`개, `3000ms`)은 시작 기준선이므로 `.mcp-audit.toml`에서 환경에 맞게 조정하세요.
+- **Codex 지원 범위:** 로컬 Codex CLI의 `config.toml`(`[mcp_servers.*]`)을 대상으로 하며, 웹 ChatGPT 앱 커넥터는 포함하지 않습니다.
 
 ## 지원 클라이언트
 
