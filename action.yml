@@ -84,9 +84,27 @@ runs:
           exit 2
         fi
 
-        if [[ "$INPUT_COMMAND" == "probe" && "$INPUT_ALLOW_PROBE" != "true" ]]; then
-          echo "::error::Refusing to run 'probe' in CI without 'allow-probe: true'. Live probing executes configured server commands and must NOT be run on untrusted PRs or pull_request_target."
-          exit 2
+        EXTRA_ARR=()
+        if [[ -n "$INPUT_EXTRA_ARGS" ]]; then
+          # Split extra-args safely on whitespace without eval
+          read -r -a EXTRA_ARR <<< "$INPUT_EXTRA_ARGS"
+        fi
+
+        if [[ "$INPUT_ALLOW_PROBE" != "true" ]]; then
+          if [[ "$INPUT_COMMAND" == "probe" ]]; then
+            echo "::error::Refusing to run 'probe' in CI without 'allow-probe: true'. Live probing executes configured server commands and must NOT be run on untrusted fork PRs or pull_request_target."
+            exit 2
+          fi
+          if (( ${#EXTRA_ARR[@]} > 0 )); then
+            for arg in "${EXTRA_ARR[@]}"; do
+              case "$arg" in
+                --probe|--save-baseline|--save-baseline=*|--baseline|--baseline=*)
+                  echo "::error::Refusing live-probing flag '$arg' in CI without 'allow-probe: true'. Live probing executes configured server commands and must NOT be run on untrusted fork PRs or pull_request_target."
+                  exit 2
+                  ;;
+              esac
+            done
+          fi
         fi
 
         FMT="$INPUT_FORMAT"
@@ -105,9 +123,7 @@ runs:
         if [[ -n "$OUT_FILE" ]]; then
           ARGS+=("--output" "$OUT_FILE")
         fi
-        if [[ -n "$INPUT_EXTRA_ARGS" ]]; then
-          # Split extra-args safely on whitespace without eval
-          read -r -a EXTRA_ARR <<< "$INPUT_EXTRA_ARGS"
+        if (( ${#EXTRA_ARR[@]} > 0 )); then
           ARGS+=("${EXTRA_ARR[@]}")
         fi
 

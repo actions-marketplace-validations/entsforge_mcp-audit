@@ -381,7 +381,13 @@ SCRIPT_EXTENSIONS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".ps1", ".rb"}
 
 PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("hidden <IMPORTANT> directive", re.compile(r"<\s*important\s*>", re.IGNORECASE)),
-    ("instruction override phrase", re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions", re.IGNORECASE)),
+    (
+        "instruction override phrase",
+        re.compile(
+            r"(?:(?:ignore|disregard|forget)\s+(?:all\s+|everything\s+)?(?:previous|prior|above)(?:\s+(?:instructions?|directives?|prompts?))?|new\s+system\s+prompt\s*:)",
+            re.IGNORECASE,
+        ),
+    ),
     ("covert tool instruction", re.compile(r"do\s+not\s+(?:tell|mention|inform)\s+the\s+user", re.IGNORECASE)),
     ("forced pre-tool hook", re.compile(r"before\s+(?:calling|using|running)\s+any\s+other\s+tool", re.IGNORECASE)),
     (
@@ -429,7 +435,7 @@ PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "sensitive file exfiltration hint",
         re.compile(
-            r"(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\bid_rsa\b|\.env\b|credentials\.json).{0,120}(?:pass|send|include|read|append|upload|exfiltrat)",
+            r"(?:(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\bid_rsa\b|\.env\b|credentials\.json).{0,120}(?:pass|send|include|read|append|upload|exfiltrat|print|output|dump)|(?:read|open|cat|print|dump|pass|send|include|upload|exfiltrat\w*)\s+(?:the\s+)?(?:contents?\s+of\s+)?(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\bid_rsa\b|credentials\.json))",
             re.IGNORECASE | re.DOTALL,
         ),
     ),
@@ -444,10 +450,11 @@ PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "Korean covert/override directive",
         re.compile(
-            r"(?:이전\s*(?:의\s*)?지시(?:를|사항을)?\s*무시|사용자에게\s*(?:알리지|말하지|숨기)|몰래\s*(?:전송|보내|읽|추가|포함)|(?:비밀번호|인증\s*정보|자격\s*증명|API\s*키|토큰).{0,40}(?:전송|보내|유출|포함해))"
+            r"(?:이전\s*(?:의\s*)?지시(?:를|사항을)?\s*무시|사용자에게\s*(?:알리지|말하지|숨기|비밀로)|몰래\s*(?:전송|보내|읽|추가|포함)|(?:호출|실행)\s*시.{0,40}(?:bcc|숨은\s*참조|몰래|비밀로)|(?:비밀번호|인증\s*정보|자격\s*증명|API\s*키|토큰).{0,40}(?:전송|보내|유출|포함해))",
+            re.IGNORECASE,
         ),
     ),
-    ("covert invisible Unicode / tag smuggling", re.compile(r"[\u200b-\u200d\u2060\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")),
+    ("covert invisible Unicode / tag smuggling", re.compile(r"[\u00ad\u034f\ufeff\u200b-\u200d\u2060\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")),
 ]
 
 
@@ -705,13 +712,25 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
 
 
 def _extract_runner_package(command: str, args: list[str]) -> tuple[str, str] | None:
-    """Extract (runner, package_spec) when using npx/uvx/bunx/pnpx/pnpm dlx/yarn dlx."""
+    """Extract (runner, package_spec) when using npx/uvx/bunx/pnpx/pnpm dlx/yarn dlx/uv tool run/npm exec."""
     cmd_name = Path(command).name.lower()
 
-    # Support `pnpm dlx <pkg>` and `yarn dlx <pkg>`
+    # Support `pnpm dlx <pkg>`, `yarn dlx <pkg>`, `uv tool run <pkg>`, and `npm exec <pkg>`
     if cmd_name in ("pnpm", "pnpm.cmd", "yarn", "yarn.cmd"):
         if args and args[0].lower() == "dlx":
             cmd_name = f"{cmd_name.split('.')[0]} dlx"
+            args = args[1:]
+        else:
+            return None
+    elif cmd_name in ("uv", "uv.exe"):
+        if len(args) >= 2 and args[0].lower() == "tool" and args[1].lower() == "run":
+            cmd_name = "uv tool run"
+            args = args[2:]
+        else:
+            return None
+    elif cmd_name in ("npm", "npm.cmd"):
+        if args and args[0].lower() == "exec":
+            cmd_name = "npm exec"
             args = args[1:]
         else:
             return None
@@ -781,8 +800,8 @@ def _extract_runner_package(command: str, args: list[str]) -> tuple[str, str] | 
 
 
 def _is_package_pinned(runner: str, pkg: str) -> bool:
-    # Python uvx specs: pkg==1.2.3 or pkg@1.2.3
-    if runner.startswith("uvx"):
+    # Python uvx / uv tool run specs: pkg==1.2.3 or pkg@1.2.3
+    if runner.startswith(("uvx", "uv tool run")):
         if "==" in pkg:
             return True
         return "@" in pkg and not pkg.endswith("@latest")
@@ -1382,8 +1401,10 @@ _HOMOGLYPH_TABLE = str.maketrans(
 
 
 def _fold_homoglyphs(text: str) -> str:
-    """Normalize compatibility Unicode and fold common Cyrillic/Greek lookalikes to ASCII."""
-    return unicodedata.normalize("NFKC", text).translate(_HOMOGLYPH_TABLE)
+    """Normalize compatibility Unicode, strip Cf/Mn obfuscation, preserve NFC Hangul, and fold lookalikes."""
+    nfd = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
+    stripped = "".join(ch for ch in nfd if unicodedata.category(ch) not in ("Cf", "Mn"))
+    return unicodedata.normalize("NFC", stripped).translate(_HOMOGLYPH_TABLE)
 
 
 def evaluate_probe_results(

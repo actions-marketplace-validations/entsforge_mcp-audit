@@ -7,6 +7,14 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security & Fixes
+- **`action.yml` & `publish.yml` hardening**: Blocked `--probe`, `--save-baseline`, and `--baseline` passed via `extra-args` unless `allow-probe: true` is set; pinned all `.github/workflows/publish.yml` actions to 40-char commit SHAs; added an `action-smoke` job in `ci.yml`.
+- **`probe --exact` precheck & formatting**: Validate `ANTHROPIC_API_KEY` before spawning MCP servers, omit `~` from exact server token counts, and mark per-tool estimates as `(est)`.
+- **`MA101` & `MA002` edge cases**: Strip `Cf`/`Mn` obfuscation before NFC Hangul restoration in `_fold_homoglyphs()`, catch reverse-order `~/.ssh` reads, `disregard`/`forget`/`new system prompt:` overrides, and Korean BCC/secret directives; added `uv tool run` and `npm exec` to `MA002`.
+- **Docs**: Clarified offline-by-default vs opt-in `--exact`, eager-loading scope, English vs CJK estimator accuracy, self-authored corpus label, and updated README example outputs.
+
 ## [0.3.1] - 2026-12-15
 
 ### Security & CI Hardening
@@ -35,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## 한국어 변경 이력
+
+### [Unreleased]
+
+#### 보안 및 수정
+- **`action.yml` · `publish.yml` 보안 강화**: `allow-probe: true` 없이 `extra-args`로 `--probe`, `--save-baseline`, `--baseline`을 우회 전달하는 경로를 차단하고, `.github/workflows/publish.yml`의 모든 액션을 40자리 커밋 SHA로 고정했으며 `ci.yml`에 `action-smoke` 검증 잡을 추가했습니다.
+- **`probe --exact` 사전 검증 및 출력 정리**: MCP 서버를 띄우기 전에 `ANTHROPIC_API_KEY`를 먼저 검증하고, `--exact` 모드에서 서버 합계에는 `~`를 제거하고 도구별 추정치에는 `(est)`를 표기했습니다.
+- **`MA101` · `MA002` 엣지 케이스 보완**: `Cf`/`Mn` 난독화 문자 제거 후 NFC 한글 복원을 적용하고 역순 `~/.ssh` 읽기, `disregard`/`forget`/`new system prompt:`, 한국어 BCC·비밀 지시문 탐지를 추가했으며 `uv tool run`과 `npm exec`를 `MA002`에 포함했습니다.
+- **문서 정직화**: 기본 오프라인 동작 vs `--exact` opt-in, 선로딩 기준, 영문 대비 한/일 CJK 추정 오차 한계, 자체 코퍼스 명시 및 README 예시 출력을 최신화했습니다.
 
 ### [0.3.1] - 2026-12-15
 

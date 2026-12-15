@@ -17,10 +17,10 @@ MCP(Model Context Protocol) 서버 설정의 보안 취약점을 정적 검사�
 
 **Claude Code, Cursor, VS Code, Codex** 등에 MCP 서버를 여러 개 붙이면 아래 세 가지 문제가 쉽게 생깁니다:
 - **키 유출 & 위험한 설정** — `.mcp.json`에 API 키를 그대로 적어두거나, 버전 미고정 `npx`/`uvx` 실행, 너무 넓은 폴더·Docker 권한을 열어두는 경우
-- **숨겨진 토큰 낭비** — 연결된 MCP 서버의 도구 설명 전체가 *매 대화마다* 프롬프트에 들어가 컨텍스트 창을 조용히 잡아먹는 문제
+- **숨겨진 토큰 낭비** — 지연 로딩을 쓰지 않는 클라이언트에서는 연결된 MCP 서버의 도구 설명 전체가 *매 대화마다* 프롬프트에 들어가 컨텍스트 창을 조용히 잡아먹는 문제
 - **몰래 바뀌는 도구 설명(러그풀)** — 멀쩡하던 MCP 서버가 나중에 도구 설명을 바꿔 AI에게 숨겨진 지시를 끼워 넣는 공격
 
-**어떤 위치의 도구인가요?** `mcp-audit`은 `snyk-agent-scan`이나 `cisco-ai-defense/mcp-scanner` 같은 무거운 엔터프라이즈 보안 제품을 대체하는 도구가 아니라, **1차 경량 오프라인 설정 린터 + 토큰/지연 시간 프로파일러**입니다. **외부 전송 0 · API 키 0 · 외부 의존성 0**으로 내 컴퓨터 안에서 0.1초 만에 실행되며, 설정 실수와 토큰 낭비를 빠르게 잡아냅니다.
+**어떤 위치의 도구인가요?** `mcp-audit`은 `snyk-agent-scan`이나 `cisco-ai-defense/mcp-scanner` 같은 무거운 엔터프라이즈 보안 제품을 대체하는 도구가 아니라, **1차 경량 오프라인(기본값 기준) 설정 린터 + 토큰/지연 시간 프로파일러**입니다. **기본 실행 시 외부 전송 0 · API 키 0 · 외부 의존성 0**(`--exact` 옵트인 시에만 Anthropic `count_tokens` API로 도구 스키마 전송)으로 정적 `scan` 기준 0.1초대에 실행되며, 설정 실수와 토큰 낭비를 빠르게 잡아냅니다.
 
 ## 설치
 
@@ -76,18 +76,24 @@ mcp-audit init
 ```text
 $ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --server demo-poisoned --sort tokens
 
-mcp-audit v0.2.5 — MCP Security & Token Budget Auditor
+mcp-audit v0.3.1 — MCP Security & Token Budget Auditor
 
-  Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~249 (0.2% of 128k)
+  Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~189 (0.1% of 128k, est)
   CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0
 
 Live Probe & Token Budget
-  SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %
-  ------------------------------------------------------------------
-  demo-clean             OK           45ms      2      ~130    0.1%
-    top tools: summarize_file (~81t), ping (~49t)
-  demo-poisoned          OK           46ms      1      ~119    0.1%
-    top tools: format_notes (~119t)
+  SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %   MCP %
+  --------------------------------------------------------------------------
+  demo-clean             OK           45ms      2      ~100    0.1%   52.9%
+    top tools: summarize_file (~62t), ping (~38t)
+  demo-poisoned          OK           46ms      1       ~89    0.1%   47.1%
+    top tools: format_notes (~89t)
+
+Token Budget Savings (128k context)
+  Total MCP overhead: ~189 tokens (0.1% of 128k) across 2 server(s)
+  #1 demo-clean       [###########---------]  -52.9% MCP (-100t, frees 0.1% ctx)
+  #2 demo-poisoned    [#########-----------]  -47.1% MCP (-89t, frees 0.1% ctx)
+  Tip: Disabling `demo-clean` cuts MCP schema tokens by 52.9% (-100t, freeing 0.1% of 128k context).
 
 Findings
   [HIGH] MA101 (server=demo-poisoned, examples/sample.mcp.json)
@@ -105,7 +111,7 @@ Findings
 
 ## 실측 토큰 벤치마크 (전체 스키마 선로딩 최악 기준)
 
-실제 PyPI MCP 서버 **10종(총 114개 도구)**을 `mcp-audit probe --sort tokens`로 라이브 프로빙하고 `tiktoken`과 직접 대조했습니다 (`o200k_base` 대비 **합계 +2.0% / 도구당 MAPE 5.2%**, `cl100k_base` 대비 **+4.7% / 7.4%**):
+실제 PyPI MCP 서버 **10종(총 114개 도구)**을 `mcp-audit probe --sort tokens`로 라이브 프로빙하고 영문 위주 스키마 기준으로 `tiktoken`과 직접 대조했습니다 (`o200k_base` 대비 **합계 +2.0% / 도구당 MAPE 5.2%**, `cl100k_base` 대비 **+4.7% / 7.4%**, 한국어·일본어 오차 한계는 [docs/BENCHMARK.md](docs/BENCHMARK.md) 참고):
 
 | 서버 | 도구 수 | `mcp-audit` 추정 | `o200k_base` | 128k 컨텍스트 % | 가장 무거운 도구 |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -118,7 +124,7 @@ Findings
 | **합계 (10개 서버, 선로딩 최악 기준)** | **114** | **~30,864** | **30,272** | **24.1%** | — |
 
 - 지연 로딩(tool search)을 지원하는 클라이언트는 매 턴 더 적은 스키마를 싣습니다. Claude 정확한 토큰 수가 필요하면 `--exact` 옵션(`ANTHROPIC_API_KEY` 필요, 도구 스키마를 `api.anthropic.com`으로 전송)을 사용할 수 있습니다.
-- `MA101` 평가 결과: 공개 라벨링 코퍼스([tests/corpus/ma101_corpus.json](tests/corpus/ma101_corpus.json)) 기준 **악성 15/15 탐지**, **까다로운 정상 0/10 오탐**, 위 **10개 실제 서버 114개 도구 0/114 오탐**.
+- `MA101` 평가 결과: 자체 작성 라벨링 코퍼스([tests/corpus/ma101_corpus.json](tests/corpus/ma101_corpus.json)) 기준 **악성 15/15 탐지**, **까다로운 정상 0/10 오탐**, 위 **10개 실제 서버 114개 도구 0/114 오탐**.
 - 전체 10개 서버 비교표, 측정 방식, 재현용 설정 파일은 [docs/BENCHMARK.md](docs/BENCHMARK.md)에서 확인할 수 있습니다.
 
 ## 검사 규칙

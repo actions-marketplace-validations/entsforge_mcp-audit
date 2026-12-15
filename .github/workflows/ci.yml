@@ -32,3 +32,28 @@ jobs:
       - name: Build wheel and sdist
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: uv build
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Smoke test reusable action (static scan)
+        uses: ./
+        with:
+          path: examples/sample.mcp.json
+          fail-on: none
+
+      - name: Verify extra-args --probe is blocked without allow-probe
+        id: blocked_probe
+        continue-on-error: true
+        uses: ./
+        with:
+          path: examples/sample.mcp.json
+          extra-args: '--probe'
+
+      - name: Assert probe gate blocked --probe
+        if: steps.blocked_probe.outcome != 'failure'
+        run: |
+          echo "::error::Expected action.yml to reject '--probe' in extra-args without allow-probe: true"
+          exit 1

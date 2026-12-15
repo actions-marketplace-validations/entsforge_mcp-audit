@@ -17,10 +17,10 @@ Static security linter, live JSON-RPC prober, and tool-schema token profiler for
 
 If you use **Claude Code, Cursor, VS Code, or Codex**, connecting several MCP servers comes with three quiet problems:
 - **Leaked keys & risky configs** — API tokens pasted straight into `.mcp.json`, unpinned `npx`/`uvx` commands, or overly broad folder and Docker access.
-- **Hidden token bloat** — every connected MCP server loads all of its tool definitions into your prompt on *every turn*, quietly eating up your context window.
+- **Hidden token bloat** — in clients that preload all tool schemas, every connected MCP server injects its tool definitions into your prompt on *every turn*, quietly eating up your context window.
 - **Silent tampering ("rug-pulls")** — an MCP server can later change its tool descriptions to sneak hidden instructions into your AI.
 
-**Where it fits:** `mcp-audit` is a **lightweight, offline first-pass linter and token profiler**—not a replacement for full enterprise security suites (such as `snyk-agent-scan` or `cisco-ai-defense/mcp-scanner`). It has **zero third-party dependencies**, **never sends configs or tool schemas off your machine**, installs in under a second, and combines config linting with live token-budget & startup-latency checks in one CLI.
+**Where it fits:** `mcp-audit` is a **lightweight, offline-by-default first-pass linter and token profiler**—not a replacement for full enterprise security suites (such as `snyk-agent-scan` or `cisco-ai-defense/mcp-scanner`). It has **zero third-party dependencies**, **never sends configs or tool schemas off your machine by default** (the only optional network call is opt-in `--exact`, which sends probed tool schemas to Anthropic's `count_tokens` API), installs in under a second, and combines config linting with live token-budget & startup-latency checks in one CLI.
 
 ## Install
 
@@ -76,18 +76,24 @@ mcp-audit init
 ```text
 $ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --server demo-poisoned --sort tokens
 
-mcp-audit v0.2.5 — MCP Security & Token Budget Auditor
+mcp-audit v0.3.1 — MCP Security & Token Budget Auditor
 
-  Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~249 (0.2% of 128k)
+  Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~189 (0.1% of 128k, est)
   CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0
 
 Live Probe & Token Budget
-  SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %
-  ------------------------------------------------------------------
-  demo-clean             OK           45ms      2      ~130    0.1%
-    top tools: summarize_file (~81t), ping (~49t)
-  demo-poisoned          OK           46ms      1      ~119    0.1%
-    top tools: format_notes (~119t)
+  SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %   MCP %
+  --------------------------------------------------------------------------
+  demo-clean             OK           45ms      2      ~100    0.1%   52.9%
+    top tools: summarize_file (~62t), ping (~38t)
+  demo-poisoned          OK           46ms      1       ~89    0.1%   47.1%
+    top tools: format_notes (~89t)
+
+Token Budget Savings (128k context)
+  Total MCP overhead: ~189 tokens (0.1% of 128k) across 2 server(s)
+  #1 demo-clean       [###########---------]  -52.9% MCP (-100t, frees 0.1% ctx)
+  #2 demo-poisoned    [#########-----------]  -47.1% MCP (-89t, frees 0.1% ctx)
+  Tip: Disabling `demo-clean` cuts MCP schema tokens by 52.9% (-100t, freeing 0.1% of 128k context).
 
 Findings
   [HIGH] MA101 (server=demo-poisoned, examples/sample.mcp.json)
@@ -105,7 +111,7 @@ Findings
 
 ## Real-World Token Benchmark (Eager-Loading Worst Case)
 
-We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe --sort tokens` and verified our zero-dependency estimator against `tiktoken` (`o200k_base`: **+2.0% aggregate / 5.2% per-tool MAPE**; `cl100k_base`: **+4.7% / 7.4% MAPE**):
+We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe --sort tokens` and verified our zero-dependency estimator against `tiktoken` on these English-heavy schemas (`o200k_base`: **+2.0% aggregate / 5.2% per-tool MAPE**; `cl100k_base`: **+4.7% / 7.4% MAPE**; see [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md) for CJK caveats):
 
 | Server | Tools | `mcp-audit` Est. | `o200k_base` | 128k Ctx % | Heaviest Tool |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -118,7 +124,7 @@ We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe -
 | **Total (10 servers, eager-loading worst case)** | **114** | **~30,864** | **30,272** | **24.1%** | — |
 
 - Clients using deferred/lazy tool search load fewer schemas per turn. For exact Claude token counts, pass `--exact` (opt-in; requires `ANTHROPIC_API_KEY` and sends probed tool schemas to `api.anthropic.com`).
-- `MA101` evaluation: **15/15** recall on [tests/corpus/ma101_corpus.json](https://github.com/entsforge/mcp-audit/blob/main/tests/corpus/ma101_corpus.json), **0/10** benign corpus FPs, and **0/114** FPs on these 10 production servers.
+- `MA101` evaluation: **15/15** recall on our self-authored labeled corpus ([tests/corpus/ma101_corpus.json](https://github.com/entsforge/mcp-audit/blob/main/tests/corpus/ma101_corpus.json)), **0/10** benign corpus FPs, and **0/114** FPs on these 10 production servers.
 - Full 10-server table, methodology, and reproducible config: [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
 
 ## Rules

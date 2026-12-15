@@ -366,6 +366,17 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
 
     token_mode = "estimated"
     if effective_probe:
+        api_key = ""
+        if args.exact:
+            api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+            if not api_key:
+                print(
+                    "Error: --exact requires ANTHROPIC_API_KEY to be set "
+                    "(note: --exact sends probed tool schemas to api.anthropic.com).",
+                    file=sys.stderr,
+                )
+                return 2
+
         targets = [
             srv
             for cfg in configs
@@ -389,14 +400,6 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
             ]
 
         if args.exact:
-            api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-            if not api_key:
-                print(
-                    "Error: --exact requires ANTHROPIC_API_KEY to be set "
-                    "(note: --exact sends probed tool schemas to api.anthropic.com).",
-                    file=sys.stderr,
-                )
-                return 2
             base_tokens: int | None = None
             for p in probes:
                 if not p.ok or not p.tools:

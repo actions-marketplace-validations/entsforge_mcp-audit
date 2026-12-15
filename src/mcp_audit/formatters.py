@@ -138,6 +138,8 @@ def format_table(
 
     # Live probe breakdown
     if report.probes:
+        is_exact = report.token_counting_mode == "anthropic-exact"
+        tok_prefix = "" if is_exact else "~"
         total_mcp_tokens = report.total_schema_tokens
         lines.append(_style("Live Probe & Token Budget", _ANSI_BOLD, color))
         lines.append(
@@ -150,7 +152,7 @@ def format_table(
             status_cell = status + status_pad[len("OK" if p.ok else "FAIL") :]
             lat = f"{p.latency_ms:.0f}ms"
             tools_str = str(len(p.tools)) if p.ok else "-"
-            tok_str = f"~{p.total_schema_tokens:,}" if p.ok else "-"
+            tok_str = f"{tok_prefix}{p.total_schema_tokens:,}" if p.ok else "-"
             pct_str = f"{context_window_percent(p.total_schema_tokens, context_window):.1f}%" if p.ok else "-"
             share_str = (
                 f"{(p.total_schema_tokens / total_mcp_tokens * 100.0):.1f}%"
@@ -164,7 +166,8 @@ def format_table(
             if p.ok and p.tools:
                 heaviest = sorted(p.tools, key=lambda t: -t.estimated_tokens)[:3]
                 top_str = ", ".join(f"{t.name} (~{t.estimated_tokens}t)" for t in heaviest)
-                lines.append(_style(f"    top tools: {top_str}", _ANSI_DIM, color))
+                top_label = "top tools (est)" if is_exact else "top tools"
+                lines.append(_style(f"    {top_label}: {top_str}", _ANSI_DIM, color))
             elif not p.ok and p.error:
                 lines.append(_style(f"    error: {p.error}", _ANSI_RED, color))
         lines.append("")
@@ -176,7 +179,7 @@ def format_table(
             lines.append(_style(f"Token Budget Savings ({ctx_label} context)", _ANSI_BOLD, color))
             total_ctx_pct = context_window_percent(profile["total_schema_tokens"], context_window)
             lines.append(
-                f"  Total MCP overhead: ~{profile['total_schema_tokens']:,} tokens "
+                f"  Total MCP overhead: {tok_prefix}{profile['total_schema_tokens']:,} tokens "
                 f"({total_ctx_pct:.1f}% of {ctx_label}) "
                 f"across {profile['probed_ok_servers']} server(s)"
             )
@@ -256,10 +259,13 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
             f"Medium `{counts['medium']}` · Low `{counts['low']}` · Info `{counts['info']}`"
         ),
     ]
+    is_exact = report.token_counting_mode == "anthropic-exact"
+    tok_prefix = "" if is_exact else "~"
     if report.probes:
         pct = context_window_percent(report.total_schema_tokens, context_window)
+        budget_label = "Exact MCP Schema Budget" if is_exact else "Estimated MCP Schema Budget"
         lines.append(
-            f"- **Estimated MCP Schema Budget:** ~{report.total_schema_tokens:,} tokens "
+            f"- **{budget_label}:** {tok_prefix}{report.total_schema_tokens:,} tokens "
             f"({pct:.1f}% of {context_window:,}-token context window)"
         )
     if report.policy_file or report.suppressed_count:
@@ -271,11 +277,12 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
 
     if report.probes:
         total_mcp_tokens = report.total_schema_tokens
+        tok_col = "Exact Tokens" if is_exact else "Est. Tokens"
         lines.extend(
             [
                 "### Live Probe & Token Budget",
                 "",
-                "| Server | Status | Latency | Tools | Est. Tokens | Context % | MCP % |",
+                f"| Server | Status | Latency | Tools | {tok_col} | Context % | MCP % |",
                 "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
@@ -286,7 +293,7 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
             lines.append(
                 f"| `{p.server_name}` | {status} | {p.latency_ms:.0f}ms | "
                 f"{len(p.tools) if p.ok else '-'} | "
-                f"{f'~{p.total_schema_tokens:,}' if p.ok else '-'} | "
+                f"{f'{tok_prefix}{p.total_schema_tokens:,}' if p.ok else '-'} | "
                 f"{f'{pct:.1f}%' if p.ok else '-'} | "
                 f"{f'{share_pct:.1f}%' if p.ok else '-'} |"
             )
@@ -301,7 +308,7 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
                 sav = entry["savings_if_disabled"]
                 freed_ctx = context_window_percent(sav["tokens"], context_window)
                 lines.append(
-                    f"- Disable `{entry['server_name']}` -> saves **~{sav['tokens']:,} tokens** "
+                    f"- Disable `{entry['server_name']}` -> saves **{tok_prefix}{sav['tokens']:,} tokens** "
                     f"(**-{sav['mcp_overhead_reduction_pct']:.1f}%** of MCP overhead, "
                     f"frees **{freed_ctx:.1f}%** of {ctx_label} context)"
                 )
