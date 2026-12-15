@@ -7,6 +7,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from mcp_audit.redaction import redact_args, redact_url
+
 
 class Severity(StrEnum):
     """Severity level of an audit finding."""
@@ -70,11 +72,11 @@ class ServerConfig:
     @property
     def target_summary(self) -> str:
         if self.transport == "stdio" and self.command:
-            parts = [self.command, *self.args]
+            parts = [self.command, *redact_args(self.args)]
             text = " ".join(parts)
-            return text if len(text) <= 80 else text[:77] + "..."
+            return text if len(text) <= 100 else text[:97] + "..."
         if self.url:
-            return self.url
+            return redact_url(self.url)
         return "<unconfigured>"
 
 
@@ -122,6 +124,8 @@ class ToolInfo:
     name: str
     description: str
     input_schema: dict[str, Any] = field(default_factory=dict)
+    output_schema: dict[str, Any] = field(default_factory=dict)
+    annotations: dict[str, Any] = field(default_factory=dict)
     estimated_tokens: int = 0
 
 
@@ -136,6 +140,7 @@ class ProbeResult:
     latency_ms: float
     protocol_version: str | None = None
     server_info: dict[str, Any] = field(default_factory=dict)
+    server_instructions: str = ""
     tools: list[ToolInfo] = field(default_factory=list)
     resources_count: int = 0
     prompts_count: int = 0
@@ -173,6 +178,10 @@ class AuditReport:
     configs: list[ConfigFile] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     probes: list[ProbeResult] = field(default_factory=list)
+    policy_file: Path | None = None
+    suppressed_count: int = 0
+    ignored_rules: list[str] = field(default_factory=list)
+    ignored_servers: list[str] = field(default_factory=list)
 
     @property
     def servers(self) -> list[ServerConfig]:
@@ -202,6 +211,10 @@ class AuditReport:
                 "config_files": len(self.configs),
                 "servers": len(self.servers),
                 "findings": len(self.findings),
+                "suppressed_findings": self.suppressed_count,
+                "policy_file": str(self.policy_file) if self.policy_file else None,
+                "ignored_rules": sorted(self.ignored_rules),
+                "ignored_servers": sorted(self.ignored_servers),
                 "severity_counts": self.count_by_severity(),
                 "probed_servers": len(self.probes),
                 "total_schema_tokens": self.total_schema_tokens,

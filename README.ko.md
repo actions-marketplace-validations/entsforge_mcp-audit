@@ -42,8 +42,8 @@ pip install mcp-audit-kit
 # 워크스페이스 + 내 PC에 설치된 AI 클라이언트들의 MCP 설정 전체 스캔
 mcp-audit scan
 
-# 특정 설정 파일만 검사 (CI / pre-commit 용도; -q 붙이면 요약만 출력)
-mcp-audit scan .mcp.json --no-user --fail-on high -q
+# 특정 설정 파일만 검사 (CI / pre-commit 용도; --no-config로 로컬 예외 정책 무시)
+mcp-audit scan .mcp.json --no-user --no-config --fail-on high -q
 
 # 라이브 프로브 실행 전 어떤 명령어/URL이 실행될지 먼저 확인 (실제 실행 안 함)
 mcp-audit probe .mcp.json --no-user --dry-run
@@ -124,6 +124,7 @@ Findings
 | `MA102` | ![MEDIUM](docs/assets/badges/medium.svg) | 단일 서버(`3,000`) 또는 전체 합산(`12,000`) 툴 스키마 토큰 예산 초과 |
 | `MA103` | ![MEDIUM](docs/assets/badges/medium.svg) | 단일 서버의 과다한 툴 개수 노출 (기본 한도 `25`개) |
 | `MA104` | ![MEDIUM](docs/assets/badges/medium.svg) | 핸드셰이크(`initialize` + `tools/list`) 지연 시간 예산(`3000ms`) 초과 |
+| `MA107` | ![MEDIUM](docs/assets/badges/medium.svg) | 서로 다른 MCP 서버 간 동일 툴 이름 충돌 / 섀도잉 탐지 |
 
 ## 탐지 범위와 한계
 
@@ -172,7 +173,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.0
+    rev: v0.2.3
     hooks:
       - id: mcp-audit
 ```

@@ -96,6 +96,19 @@ def format_table(
     )
     lines.append(_style(sev_bar, _ANSI_DIM, color))
 
+    if report.policy_file or report.suppressed_count or report.ignored_rules or report.ignored_servers:
+        notes: list[str] = []
+        if report.policy_file:
+            notes.append(f"policy={_short_path(report.policy_file)}")
+        if report.suppressed_count:
+            notes.append(f"suppressed={report.suppressed_count}")
+        if report.ignored_rules:
+            notes.append(f"ignored_rules={','.join(report.ignored_rules)}")
+        if report.ignored_servers:
+            notes.append(f"ignored_servers={','.join(report.ignored_servers)}")
+        notice = "  Note: " + "; ".join(notes) + " (pass --no-config to ignore local policy)"
+        lines.append(_style(notice, _ANSI_YELLOW, color))
+
     if quiet:
         return "\n".join(lines)
 
@@ -184,6 +197,11 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
         lines.append(
             f"- **Estimated MCP Schema Budget:** ~{report.total_schema_tokens:,} tokens "
             f"({pct:.1f}% of {context_window:,}-token context window)"
+        )
+    if report.policy_file or report.suppressed_count:
+        lines.append(
+            f"- **Policy Active:** `{_short_path(report.policy_file)}` "
+            f"(suppressed `{report.suppressed_count}` finding(s); ignored rules: `{', '.join(report.ignored_rules) or 'none'}`)"
         )
     lines.append("")
 

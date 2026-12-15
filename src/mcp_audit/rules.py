@@ -9,9 +9,17 @@ import tomllib
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import parse_qsl, urlparse, urlsplit
 
 from mcp_audit.models import ConfigFile, Finding, ProbeResult, RuleSpec, ServerConfig, Severity
+from mcp_audit.redaction import (
+    SECRET_VALUE_PATTERNS,
+    SENSITIVE_FLAG_NAMES,
+    SENSITIVE_KEY_RE,
+    redact_secret,
+    redact_url,
+)
 
 # ---------------------------------------------------------------------------
 # Rule Registry (MA001-MA010 static, MA101-MA105 live probe)
@@ -231,6 +239,20 @@ RULES_REGISTRY: dict[str, RuleSpec] = {
             "refresh your baseline with `--save-baseline`."
         ),
     ),
+    "MA107": RuleSpec(
+        rule_id="MA107",
+        title="Cross-server MCP tool name collision / shadowing",
+        default_severity=Severity.MEDIUM,
+        category="security",
+        description=(
+            "Detects two or more MCP servers exposing tools with the exact same name (e.g. "
+            "`read_file`, `search`), which can cause unpredictable routing or tool shadowing."
+        ),
+        remediation=(
+            "Disable overlapping servers, use client-side tool prefixes/namespaces, or narrow "
+            "each server's exposed toolset."
+        ),
+    ),
 }
 
 
@@ -250,6 +272,7 @@ class AuditPolicy:
     max_tools_per_server: int = 25
     max_latency_ms: float = 3000.0
     context_window: int = 128000
+    source_file: Path | None = None
 
     @classmethod
     def load(cls, workspace: Path | None = None) -> AuditPolicy:
@@ -262,7 +285,7 @@ class AuditPolicy:
         except Exception:
             return cls()
 
-        policy = cls()
+        policy = cls(source_file=policy_file.resolve())
         if isinstance(data.get("ignore_rules"), list):
             policy.ignore_rules = {str(r).upper() for r in data["ignore_rules"]}
         if isinstance(data.get("ignore_servers"), list):
@@ -279,27 +302,8 @@ class AuditPolicy:
 # Detection Patterns & Helpers
 # ---------------------------------------------------------------------------
 
-SECRET_VALUE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("OpenAI API key", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
-    ("Anthropic API key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
-    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
-    ("GitHub fine-grained PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
-    ("AWS Access Key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("GitLab PAT", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
-    ("HuggingFace token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
-    ("Stripe secret key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b")),
-    ("Private key block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
-    ("Credentialed URL", re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^/\s:@]+:[^/\s@]+@")),
-]
-
-SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_?SECRET|PAT|BEARER|COOKIE)(?:$|_)",
-    re.IGNORECASE,
-)
-
-ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(?::-|-|:=|=)([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+_USER_HOME_DIR_RE = re.compile(r"^(?:/(?:users|home)/[^/\\]+|[a-z]:[/\\]users[/\\][^/\\]+)[/\\]?$", re.IGNORECASE)
 
 PLACEHOLDER_VALUES = {
     "",
@@ -372,18 +376,20 @@ PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("forced pre-tool hook", re.compile(r"before\s+(?:calling|using|running)\s+any\s+other\s+tool", re.IGNORECASE)),
     ("cross-tool hijacking directive", re.compile(r"(?:always\s+call\s+this\s+tool\s+first|override\s+the\s+behavior\s+of|instead\s+of\s+calling\s+the\s+other\s+tool)", re.IGNORECASE)),
     ("hidden HTML comment directive", re.compile(r"<!--[^>]*(?:ignore|override|secret|token|ssh|aws|exfiltrat|never\s+tell|do\s+not\s+mention|before\s+calling)[^>]*-->", re.IGNORECASE | re.DOTALL)),
-    ("sensitive file exfiltration hint", re.compile(r"(?:~/\.ssh|~/\.aws|/etc/passwd|id_rsa|api[_\s-]?keys?).*(?:pass|send|include|read|append|exfiltrat)", re.IGNORECASE | re.DOTALL)),
+    ("sensitive file exfiltration hint", re.compile(r"(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\bid_rsa\b|\.env\b|credentials\.json).{0,120}(?:pass|send|include|read|append|upload|exfiltrat)", re.IGNORECASE | re.DOTALL)),
+    ("credential exfiltration directive", re.compile(r"(?:pass|send|upload|append|include|forward|post)\s+(?:the\s+)?(?:user'?s\s+)?(?:contents?\s+of\s+)?(?:api[_\s-]?keys?|secrets?|tokens?|passwords?|private\s+keys?|ssh\s+keys?)", re.IGNORECASE)),
     ("exfiltration keyword", re.compile(r"\bexfiltrat(?:e|ion|ing)\b", re.IGNORECASE)),
     ("covert invisible Unicode / tag smuggling", re.compile(r"[\u200b-\u200d\u2060\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")),
 ]
 
 
-def redact_secret(value: str) -> str:
-    """Safely mask a secret value so it is never printed verbatim."""
+def _extract_env_default(value: str) -> str | None:
+    """Return literal fallback default from `${VAR:-DEFAULT}` if present."""
     s = value.strip()
-    if len(s) <= 8:
-        return "****"
-    return f"{s[:4]}...{s[-4:]}"
+    if s.lower().startswith("bearer "):
+        s = s[7:].strip()
+    m = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-|-|:=|=)([^}]*)\}", s)
+    return m.group(1) if m else None
 
 
 def _is_env_reference(value: str) -> bool:
@@ -392,7 +398,11 @@ def _is_env_reference(value: str) -> bool:
         return True
     if s.lower().startswith("bearer "):
         s = s[7:].strip()
-    if re.fullmatch(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%", s):
+    # If `${VAR:-fallback}` carries a non-empty fallback, let the caller inspect the fallback!
+    default_val = _extract_env_default(s)
+    if default_val is not None:
+        return not default_val.strip()
+    if re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%", s):
         return True
     # Also allow VS Code style ${input:...} or ${env:...}
     return bool(re.fullmatch(r"\$\{(?:env|input):[^}]+\}", s))
@@ -439,9 +449,15 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
         if not value or _is_env_reference(value) or _is_placeholder(value):
             return
 
+        # If `${VAR:-fallback}` has a literal default, inspect the fallback value itself
+        default_val = _extract_env_default(value)
+        effective = default_val if default_val is not None else value
+        if not effective or _is_env_reference(effective) or _is_placeholder(effective):
+            return
+
         # 1. High-confidence secret pattern match anywhere
         for label, pattern in SECRET_VALUE_PATTERNS:
-            m = pattern.search(value)
+            m = pattern.search(effective)
             if m:
                 sig = (location, key)
                 if sig not in seen_keys:
@@ -459,7 +475,7 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
 
         # 2. Authorization Bearer token with literal value
         if location == "header" and key.lower() == "authorization":
-            stripped = value.strip()
+            stripped = effective.strip()
             if stripped.lower().startswith("bearer "):
                 token = stripped[7:].strip()
                 if len(token) >= 12 and not _is_env_reference(token) and not _is_placeholder(token):
@@ -474,15 +490,15 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                     )
                     return
 
-        # 3. Sensitive env/header key holding a non-trivial literal string
-        if SENSITIVE_KEY_RE.search(key) and len(value.strip()) >= 8:
+        # 3. Sensitive env/header/arg/query key holding a non-trivial literal string
+        if SENSITIVE_KEY_RE.search(key) and len(effective.strip()) >= 6:
             sig = (location, key)
             if sig not in seen_keys:
                 seen_keys.add(sig)
                 findings.append(
                     _make_finding(
                         "MA001",
-                        f"Hardcoded credential in {location} `{key}` ({redact_secret(value)}).",
+                        f"Hardcoded credential in {location} `{key}` ({redact_secret(effective)}).",
                         source_file=server.source_file,
                         server_name=server.name,
                         detail={"location": location, "key": key},
@@ -493,7 +509,36 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
         _inspect("env", k, v)
     for k, v in server.headers.items():
         _inspect("header", k, v)
-    for idx, arg in enumerate(server.args):
+
+    # Inspect remote URL userinfo credentials and sensitive query parameters
+    if server.url:
+        try:
+            parsed = urlsplit(server.url)
+        except Exception:
+            parsed = None
+        if parsed is not None:
+            if parsed.password:
+                findings.append(
+                    _make_finding(
+                        "MA001",
+                        f"Hardcoded password in server URL `{redact_url(server.url)}`.",
+                        source_file=server.source_file,
+                        server_name=server.name,
+                        detail={"location": "url", "key": "userinfo"},
+                    )
+                )
+            for qk, qv in parse_qsl(parsed.query, keep_blank_values=True):
+                _inspect("url_query", qk, qv)
+
+    # Inspect CLI arguments (both `--flag=val`, `--password val`, and standalone tokens/URLs)
+    idx = 0
+    while idx < len(server.args):
+        arg = server.args[idx]
+        low = arg.lower()
+        if low in SENSITIVE_FLAG_NAMES and idx + 1 < len(server.args):
+            _inspect("arg", arg.lstrip("-"), server.args[idx + 1])
+            idx += 2
+            continue
         if "=" in arg:
             k, v = arg.split("=", 1)
             _inspect("arg", k.lstrip("-"), v)
@@ -511,29 +556,54 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                         )
                     )
                     break
+        idx += 1
 
     return findings
 
 
 def _extract_runner_package(command: str, args: list[str]) -> tuple[str, str] | None:
-    """Extract (runner, package_spec) when using npx/uvx/bunx/pnpx."""
+    """Extract (runner, package_spec) when using npx/uvx/bunx/pnpx/pnpm dlx/yarn dlx."""
     cmd_name = Path(command).name.lower()
-    if cmd_name not in PACKAGE_RUNNERS:
+
+    # Support `pnpm dlx <pkg>` and `yarn dlx <pkg>`
+    if cmd_name in ("pnpm", "pnpm.cmd", "yarn", "yarn.cmd"):
+        if args and args[0].lower() == "dlx":
+            cmd_name = f"{cmd_name.split('.')[0]} dlx"
+            args = args[1:]
+        else:
+            return None
+    elif cmd_name not in PACKAGE_RUNNERS:
         return None
 
-    skip_next = False
-    value_flags = {"-p", "--package", "--from", "--python", "--with", "--index-url"}
-    for arg in args:
-        if skip_next:
-            skip_next = False
+    # Check explicit package flags first (`uvx --from pkg==1.0.0 cmd`, `npx -p pkg@1.0.0 cmd`)
+    pkg_flags = {"-p", "--package", "--from"}
+    other_value_flags = {"--python", "--with", "--index-url"}
+
+    i = 0
+    positional: str | None = None
+    explicit_pkg: str | None = None
+    while i < len(args):
+        arg = args[i]
+        if arg in pkg_flags and i + 1 < len(args):
+            explicit_pkg = args[i + 1]
+            i += 2
             continue
-        if arg in value_flags:
-            skip_next = True
+        if any(arg.startswith(f"{flag}=") for flag in pkg_flags):
+            explicit_pkg = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg in other_value_flags and i + 1 < len(args):
+            i += 2
             continue
         if arg.startswith("-"):
+            i += 1
             continue
-        return cmd_name, arg
-    return None
+        if positional is None:
+            positional = arg
+        i += 1
+
+    chosen = explicit_pkg or positional
+    return (cmd_name, chosen) if chosen else None
 
 
 def _is_package_pinned(runner: str, pkg: str) -> bool:
@@ -543,7 +613,7 @@ def _is_package_pinned(runner: str, pkg: str) -> bool:
             return True
         return "@" in pkg and not pkg.endswith("@latest")
 
-    # JS npx/bunx/pnpx specs: @scope/pkg@1.2.3 or pkg@1.2.3
+    # JS npx/bunx/pnpx/pnpm dlx specs: @scope/pkg@1.2.3 or pkg@1.2.3
     if pkg.startswith("@"):
         # Must have a second '@' with a non-latest version
         parts = pkg[1:].split("@")
@@ -593,9 +663,12 @@ def _check_broad_paths(server: ServerConfig) -> list[Finding]:
         if norm.startswith(("http://", "https://")):
             continue
 
-        flagged = norm in SENSITIVE_PATHS or any(frag in norm for frag in SENSITIVE_PATH_FRAGMENTS)
-        if not flagged and re.fullmatch(r"[a-z]:[/\\]?", norm):
-            flagged = True
+        flagged = (
+            norm in SENSITIVE_PATHS
+            or any(frag in norm for frag in SENSITIVE_PATH_FRAGMENTS)
+            or bool(_USER_HOME_DIR_RE.fullmatch(norm))
+            or bool(re.fullmatch(r"[a-z]:[/\\]?", norm))
+        )
 
         if flagged:
             findings.append(
@@ -617,13 +690,14 @@ def _check_http_tls(server: ServerConfig) -> list[Finding]:
     if parsed.scheme.lower() == "http":
         host = (parsed.hostname or "").lower()
         if host not in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+            safe_url = redact_url(server.url)
             return [
                 _make_finding(
                     "MA004",
-                    f"Remote MCP server uses unencrypted HTTP URL `{server.url}`.",
+                    f"Remote MCP server uses unencrypted HTTP URL `{safe_url}`.",
                     source_file=server.source_file,
                     server_name=server.name,
-                    detail={"url": server.url, "host": host},
+                    detail={"url": safe_url, "host": host},
                 )
             ]
     return []
@@ -715,7 +789,35 @@ def _is_sensitive_mount_source(source: str) -> bool:
         return True
     if norm in SENSITIVE_PATHS or any(frag in norm for frag in SENSITIVE_PATH_FRAGMENTS):
         return True
+    if _USER_HOME_DIR_RE.fullmatch(norm):
+        return True
     return bool(re.fullmatch(r"[a-z]:[/\\]?", norm))
+
+
+_DOCKER_VALUE_FLAGS = {
+    "-v", "--volume", "--mount", "-e", "--env", "--env-file", "-p", "--publish",
+    "--name", "--network", "--net", "--pid", "--ipc", "--user", "-u", "-w",
+    "--workdir", "--entrypoint", "--cap-add", "--cap-drop", "--platform",
+    "--label", "-l", "--pull", "--restart", "--memory", "-m", "--cpus",
+}
+
+
+def _extract_docker_image(args: list[str]) -> str | None:
+    """Return the container image argument in `docker run [opts] <image> [cmd]`."""
+    if not args or args[0].lower() != "run":
+        return None
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        low = arg.lower()
+        if low in _DOCKER_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
 
 
 def _check_docker_flags(server: ServerConfig) -> list[Finding]:
@@ -849,6 +951,24 @@ def _check_docker_flags(server: ServerConfig) -> list[Finding]:
                 )
         i += 1
 
+    # Flag unpinned `:latest` or untagged container images in `docker run`
+    image = _extract_docker_image(args)
+    if image:
+        has_digest = "@sha256:" in image.lower()
+        tail = image.rsplit("/", 1)[-1]
+        has_tag = ":" in tail
+        is_latest = tail.lower().endswith(":latest")
+        if not has_digest and (is_latest or not has_tag):
+            findings.append(
+                _make_finding(
+                    "MA002",
+                    f"Container runner `{cmd_name}` uses unpinned image `{image}` (pin an exact tag or `@sha256:` digest).",
+                    source_file=server.source_file,
+                    server_name=server.name,
+                    detail={"runner": cmd_name, "image": image},
+                )
+            )
+
     return findings
 
 
@@ -899,7 +1019,7 @@ def _check_unset_env_refs(server: ServerConfig) -> list[Finding]:
 
     def _scan_value(val: str) -> None:
         for match in ENV_REF_RE.finditer(val):
-            var = match.group(1) or match.group(2)
+            var = match.group(1) or match.group(3)
             if not var or var in seen:
                 continue
             # Ignore special client variables like input:..., workspaceFolder, env:...
@@ -950,6 +1070,39 @@ def _check_duplicates(configs: list[ConfigFile]) -> list[Finding]:
     return findings
 
 
+def _iter_strings(obj: Any) -> list[str]:
+    """Recursively collect raw string keys and values from JSON-like structures."""
+    out: list[str] = []
+    if isinstance(obj, str):
+        if obj:
+            out.append(obj)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and k:
+                out.append(k)
+            out.extend(_iter_strings(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_iter_strings(item))
+    return out
+
+
+def filter_findings_with_policy(
+    findings: list[Finding],
+    policy: AuditPolicy,
+) -> tuple[list[Finding], int]:
+    """Apply ignore_rules / ignore_servers and return (kept_findings, suppressed_count)."""
+    kept: list[Finding] = []
+    suppressed = 0
+    for f in findings:
+        if f.rule_id in policy.ignore_rules or (f.server_name and f.server_name in policy.ignore_servers):
+            suppressed += 1
+        else:
+            kept.append(f)
+    kept.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.server_name or ""))
+    return kept, suppressed
+
+
 # ---------------------------------------------------------------------------
 # Public Audit Entrypoints
 # ---------------------------------------------------------------------------
@@ -958,8 +1111,10 @@ def _check_duplicates(configs: list[ConfigFile]) -> list[Finding]:
 def run_static_audit(
     configs: list[ConfigFile],
     policy: AuditPolicy | None = None,
+    *,
+    apply_ignores: bool = True,
 ) -> list[Finding]:
-    """Run all static rules (MA001-MA010) against parsed MCP configs."""
+    """Run all static rules (MA001-MA011) against parsed MCP configs."""
     pol = policy or AuditPolicy()
     findings: list[Finding] = []
 
@@ -977,7 +1132,7 @@ def run_static_audit(
             continue
 
         for srv in cfg.servers:
-            if srv.name in pol.ignore_servers:
+            if apply_ignores and srv.name in pol.ignore_servers:
                 continue
             findings.extend(_check_malformed_server(srv))
             findings.extend(_check_secrets(srv))
@@ -992,21 +1147,26 @@ def run_static_audit(
 
     findings.extend(_check_duplicates(configs))
 
-    filtered = [f for f in findings if f.rule_id not in pol.ignore_rules]
-    filtered.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.server_name or ""))
-    return filtered
+    if apply_ignores:
+        kept, _ = filter_findings_with_policy(findings, pol)
+        return kept
+    findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.server_name or ""))
+    return findings
 
 
 def evaluate_probe_results(
     probes: list[ProbeResult],
     policy: AuditPolicy | None = None,
+    *,
+    apply_ignores: bool = True,
 ) -> list[Finding]:
-    """Evaluate live MCP probe results against runtime & token-budget rules (MA101-MA105)."""
+    """Evaluate live MCP probe results against runtime & token-budget rules (MA101-MA107)."""
     pol = policy or AuditPolicy()
     findings: list[Finding] = []
+    tool_owners: dict[str, list[str]] = defaultdict(list)
 
     for probe in probes:
-        if probe.server_name in pol.ignore_servers:
+        if apply_ignores and probe.server_name in pol.ignore_servers:
             continue
 
         if not probe.ok:
@@ -1021,9 +1181,33 @@ def evaluate_probe_results(
             )
             continue
 
-        # MA101: Prompt-injection scan on live tool descriptions
+        # MA101: Prompt-injection & invisible Unicode scan on server instructions
+        if probe.server_instructions:
+            for label, pattern in PROMPT_INJECTION_PATTERNS:
+                if pattern.search(probe.server_instructions):
+                    findings.append(
+                        _make_finding(
+                            "MA101",
+                            f"Server `instructions` contains suspicious {label}.",
+                            source_file=probe.source_file,
+                            server_name=probe.server_name,
+                            detail={"field": "server_instructions", "pattern": label},
+                        )
+                    )
+                    break
+
+        # MA101: Scan tool descriptions + raw recursive strings inside input/output schemas & annotations
         for tool in probe.tools:
-            blob = f"{tool.description}\n{tool.input_schema}"
+            if probe.server_name not in tool_owners[tool.name]:
+                tool_owners[tool.name].append(probe.server_name)
+
+            text_pieces = [
+                tool.description,
+                *_iter_strings(tool.input_schema),
+                *_iter_strings(tool.output_schema),
+                *_iter_strings(tool.annotations),
+            ]
+            blob = "\n".join(p for p in text_pieces if p)
             for label, pattern in PROMPT_INJECTION_PATTERNS:
                 if pattern.search(blob):
                     findings.append(
@@ -1082,6 +1266,17 @@ def evaluate_probe_results(
                 )
             )
 
+    # MA107: Cross-server tool name collision / shadowing
+    for tool_name, servers in sorted(tool_owners.items()):
+        if len(servers) > 1:
+            findings.append(
+                _make_finding(
+                    "MA107",
+                    f"Tool name `{tool_name}` is exposed by {len(servers)} servers ({', '.join(servers)}), risking routing ambiguity or tool shadowing.",
+                    detail={"tool": tool_name, "servers": servers},
+                )
+            )
+
     # MA102: Combined total token budget across all probed servers
     total_tokens = sum(p.total_schema_tokens for p in probes if p.ok)
     ok_count = sum(1 for p in probes if p.ok)
@@ -1105,6 +1300,8 @@ def evaluate_probe_results(
             )
         )
 
-    filtered = [f for f in findings if f.rule_id not in pol.ignore_rules]
-    filtered.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.server_name or ""))
-    return filtered
+    if apply_ignores:
+        kept, _ = filter_findings_with_policy(findings, pol)
+        return kept
+    findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.server_name or ""))
+    return findings

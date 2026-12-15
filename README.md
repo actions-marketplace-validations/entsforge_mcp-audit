@@ -42,8 +42,8 @@ pip install mcp-audit-kit
 # Scan workspace + user MCP configs across installed AI clients
 mcp-audit scan
 
-# Audit a single file in CI (fail on HIGH or CRITICAL; add -q for summary-only output)
-mcp-audit scan .mcp.json --no-user --fail-on high -q
+# Audit a single file in CI (fail on HIGH or CRITICAL; --no-config ignores repo .mcp-audit.toml)
+mcp-audit scan .mcp.json --no-user --no-config --fail-on high -q
 
 # Preview which commands/URLs live probing would run (executes nothing)
 mcp-audit probe .mcp.json --no-user --dry-run
@@ -124,6 +124,7 @@ Findings
 | `MA102` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Per-server (`3,000`) or total (`12,000`) tool-schema token budget exceeded |
 | `MA103` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Single server exposes too many tools (default limit: `25`) |
 | `MA104` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Handshake (`initialize` + `tools/list`) latency exceeded budget (`3000ms`) |
+| `MA107` | ![MEDIUM](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/badges/medium.svg) | Cross-server tool name collision / shadowing across multiple probed servers |
 
 ## Scope & Limitations
 
@@ -172,7 +173,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.0
+    rev: v0.2.3
     hooks:
       - id: mcp-audit
 ```

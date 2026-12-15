@@ -21,7 +21,12 @@ from mcp_audit.formatters import (
 )
 from mcp_audit.models import AuditReport, ProbeResult, Severity
 from mcp_audit.probe import probe_server
-from mcp_audit.rules import AuditPolicy, evaluate_probe_results, run_static_audit
+from mcp_audit.rules import (
+    AuditPolicy,
+    evaluate_probe_results,
+    filter_findings_with_policy,
+    run_static_audit,
+)
 
 
 def _parse_severity(value: str) -> Severity | None:
@@ -134,6 +139,11 @@ def _add_common_audit_args(parser: argparse.ArgumentParser) -> None:
         "--quiet",
         action="store_true",
         help="With --format table, print only the summary header and severity counts.",
+    )
+    parser.add_argument(
+        "--no-config",
+        action="store_true",
+        help="Ignore local .mcp-audit.toml policy files (recommended when auditing untrusted repos).",
     )
     parser.add_argument(
         "--dry-run",
@@ -258,7 +268,7 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
         for cfg in configs:
             cfg.servers = [s for s in cfg.servers if s.name in wanted]
 
-    policy = AuditPolicy.load()
+    policy = AuditPolicy() if args.no_config else AuditPolicy.load()
     policy.ignore_rules.update(r.upper() for r in args.ignore)
     if args.max_server_tokens is not None:
         policy.max_server_tokens = args.max_server_tokens
@@ -267,7 +277,7 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
     if args.context_window is not None:
         policy.context_window = args.context_window
 
-    findings = run_static_audit(configs, policy=policy)
+    raw_findings = run_static_audit(configs, policy=policy, apply_ignores=False)
     probes: list[ProbeResult] = []
 
     if effective_probe and args.dry_run:
@@ -315,17 +325,25 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
                 probes.append(probe_server(srv, timeout=args.timeout))
 
         probes = _sort_probes(probes, args.sort)
-        findings.extend(evaluate_probe_results(probes, policy=policy))
+        raw_findings.extend(evaluate_probe_results(probes, policy=policy, apply_ignores=False))
 
-        if baseline_data is not None and "MA106" not in policy.ignore_rules:
-            findings.extend(compare_baseline(probes, baseline_data))
+        if baseline_data is not None:
+            raw_findings.extend(compare_baseline(probes, baseline_data))
 
         if args.save_baseline is not None:
             save_baseline(probes, args.save_baseline)
 
-        findings.sort(key=lambda f: (-f.severity.rank, f.rule_id, f.server_name or ""))
+    findings, suppressed = filter_findings_with_policy(raw_findings, policy)
 
-    report = AuditReport(configs=configs, findings=findings, probes=probes)
+    report = AuditReport(
+        configs=configs,
+        findings=findings,
+        probes=probes,
+        policy_file=policy.source_file,
+        suppressed_count=suppressed,
+        ignored_rules=sorted(policy.ignore_rules),
+        ignored_servers=sorted(policy.ignore_servers),
+    )
     color = supports_color(args.no_color) and args.output is None
     rendered = _render_report(
         report,

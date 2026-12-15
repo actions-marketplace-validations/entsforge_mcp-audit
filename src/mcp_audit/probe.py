@@ -17,6 +17,7 @@ from typing import Any
 
 from mcp_audit import __version__
 from mcp_audit.models import ProbeResult, ServerConfig, ToolInfo
+from mcp_audit.redaction import redact_text
 from mcp_audit.tokens import estimate_tool_schema_tokens
 
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
@@ -156,12 +157,20 @@ def _extract_tools(raw_tools: list[Any]) -> list[ToolInfo]:
         schema = item.get("inputSchema")
         if not isinstance(schema, dict):
             schema = {}
+        out_schema = item.get("outputSchema")
+        if not isinstance(out_schema, dict):
+            out_schema = {}
+        annotations = item.get("annotations")
+        if not isinstance(annotations, dict):
+            annotations = {}
         tokens = estimate_tool_schema_tokens(name, desc, schema)
         tools.append(
             ToolInfo(
                 name=name,
                 description=desc,
                 input_schema=schema,
+                output_schema=out_schema,
+                annotations=annotations,
                 estimated_tokens=tokens,
             )
         )
@@ -261,6 +270,7 @@ def _probe_stdio(server: ServerConfig, timeout: float) -> ProbeResult:
             latency_ms=elapsed_ms,
             protocol_version=str(init_res.get("protocolVersion", "")) or None,
             server_info=init_res.get("serverInfo") if isinstance(init_res.get("serverInfo"), dict) else {},
+            server_instructions=str(init_res.get("instructions") or ""),
             tools=tools,
             resources_count=resources_count,
             prompts_count=prompts_count,
@@ -274,7 +284,7 @@ def _probe_stdio(server: ServerConfig, timeout: float) -> ProbeResult:
             transport="stdio",
             ok=False,
             latency_ms=elapsed_ms,
-            error=str(exc),
+            error=redact_text(str(exc)),
         )
     finally:
         if proc is not None:
@@ -382,9 +392,22 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
         with contextlib.suppress(Exception):
             _post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-        tools_res = _post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        raw_tools = tools_res.get("tools") if isinstance(tools_res.get("tools"), list) else []
-        tools = _extract_tools(raw_tools)
+        # Fetch all pages of tools/list (supporting nextCursor pagination)
+        all_raw_tools: list[Any] = []
+        cursor: str | None = None
+        req_id = 2
+        for _ in range(10):
+            params = {"cursor": cursor} if cursor else {}
+            tools_res = _post({"jsonrpc": "2.0", "id": req_id, "method": "tools/list", "params": params})
+            req_id += 1
+            batch = tools_res.get("tools")
+            if isinstance(batch, list):
+                all_raw_tools.extend(batch)
+            cursor = tools_res.get("nextCursor")
+            if not cursor:
+                break
+
+        tools = _extract_tools(all_raw_tools)
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         return ProbeResult(
@@ -395,6 +418,7 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
             latency_ms=elapsed_ms,
             protocol_version=str(init_res.get("protocolVersion", "")) or None,
             server_info=init_res.get("serverInfo") if isinstance(init_res.get("serverInfo"), dict) else {},
+            server_instructions=str(init_res.get("instructions") or ""),
             tools=tools,
             total_schema_tokens=sum(t.estimated_tokens for t in tools),
         )
@@ -406,7 +430,7 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
             transport="http",
             ok=False,
             latency_ms=elapsed_ms,
-            error=f"HTTP {exc.code}: {exc.reason}",
+            error=redact_text(f"HTTP {exc.code}: {exc.reason}"),
         )
     except Exception as exc:
         elapsed_ms = (time.perf_counter() - start) * 1000.0
@@ -416,7 +440,7 @@ def _probe_http(server: ServerConfig, timeout: float) -> ProbeResult:
             transport="http",
             ok=False,
             latency_ms=elapsed_ms,
-            error=str(exc),
+            error=redact_text(str(exc)),
         )
 
 

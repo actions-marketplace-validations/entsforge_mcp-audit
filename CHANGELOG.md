@@ -5,6 +5,21 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-15
+
+### Security & Bug Fixes
+- **Unified secret redaction across ALL output paths (`redaction.py`)**: `discover`, `probe --dry-run`, `table`, `json`, `markdown`, `sarif`, and probe error messages now consistently mask URL userinfo passwords, sensitive query params, `--password value`, `--api-key=value`, and bearer tokens.
+- **Tighter `redact_secret()`**: Never reveals suffix entropy on passwords/generic secrets (`****`); structured provider tokens keep only their type prefix (`ghp_***`, `sk-proj-***`).
+- **Prevent silent policy suppression**: Added `--no-config` flag to ignore repo-local `.mcp-audit.toml`, and surfaced active policy & suppressed finding counts prominently in terminal, Markdown, and JSON reports.
+- **Fixed 5 false negatives**: Detect URL userinfo/query secrets, space-separated `--password <val>` args, shell fallback secrets (`${API_KEY:-sk-...}`), full user home dirs (`/Users/alice`, `/home/alice`, `C:\Users\alice`), `pnpm dlx` / `yarn dlx`, and Docker `:latest`/untagged images.
+- **Fixed 2 false positives**: Properly recognize `uvx --from pkg==1.0.0 pkg-cli` as pinned (`MA002`), and stop flagging benign API-key documentation sentences (`MA101`).
+- **Fixed invisible Unicode bypass in JSON schemas**: Recursively inspect raw string values inside `inputSchema`, `outputSchema`, `annotations`, and `initialize` server `instructions` instead of scanning escaped `dict.__str__()`.
+
+### Added
+- **Rule `MA107`**: Detect cross-server MCP tool name collisions / shadowing when multiple probed servers expose the same tool name.
+- **HTTP `tools/list` cursor pagination**: Follow `nextCursor` over Streamable HTTP just like stdio.
+- **Human-readable baseline diffs**: `MA106` now reports before/after description previews and added/removed input schema fields alongside SHA-256 hashes.
+
 ## [0.2.2] - 2026-12-15
 
 ### Added

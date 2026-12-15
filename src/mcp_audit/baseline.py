@@ -22,10 +22,20 @@ def _sha256_json(obj: Any) -> str:
     return _sha256_text(canonical)
 
 
+def _preview(text: str, limit: int = 120) -> str:
+    compact = " ".join(text.split())
+    return compact if len(compact) <= limit else compact[: limit - 3] + "..."
+
+
 def _tool_fingerprint(tool: ToolInfo) -> dict[str, Any]:
+    props = tool.input_schema.get("properties") if isinstance(tool.input_schema, dict) else None
+    req = tool.input_schema.get("required") if isinstance(tool.input_schema, dict) else None
     return {
         "description_sha256": _sha256_text(tool.description),
+        "description_preview": _preview(tool.description),
         "schema_sha256": _sha256_json(tool.input_schema),
+        "input_properties": sorted(str(k) for k in props) if isinstance(props, dict) else [],
+        "required_properties": sorted(str(k) for k in req) if isinstance(req, list) else [],
         "estimated_tokens": tool.estimated_tokens,
     }
 
@@ -146,6 +156,13 @@ def compare_baseline(
             schema_changed = cur["schema_sha256"] != exp.get("schema_sha256")
 
             if desc_changed:
+                before_prev = exp.get("description_preview")
+                after_prev = cur.get("description_preview")
+                diff_note = (
+                    f" (`{before_prev}` -> `{after_prev}`)"
+                    if before_prev is not None and after_prev is not None
+                    else ""
+                )
                 findings.append(
                     Finding(
                         rule_id="MA106",
@@ -153,7 +170,7 @@ def compare_baseline(
                         title=spec.title,
                         message=(
                             f"Tool `{name}` description changed since baseline "
-                            f"({exp.get('description_sha256')} -> {cur['description_sha256']}); "
+                            f"({exp.get('description_sha256')} -> {cur['description_sha256']}){diff_note}; "
                             "review for potential rug-pull / prompt-injection tampering."
                         ),
                         remediation=spec.remediation,
@@ -164,10 +181,22 @@ def compare_baseline(
                             "tool": name,
                             "before": exp.get("description_sha256"),
                             "after": cur["description_sha256"],
+                            "before_preview": before_prev,
+                            "after_preview": after_prev,
                         },
                     )
                 )
             elif schema_changed:
+                old_props = set(exp.get("input_properties") or [])
+                new_props = set(cur.get("input_properties") or [])
+                added_props = sorted(new_props - old_props)
+                removed_props = sorted(old_props - new_props)
+                diff_parts = []
+                if added_props:
+                    diff_parts.append(f"+fields={added_props}")
+                if removed_props:
+                    diff_parts.append(f"-fields={removed_props}")
+                diff_suffix = f" ({', '.join(diff_parts)})" if diff_parts else ""
                 findings.append(
                     Finding(
                         rule_id="MA106",
@@ -175,7 +204,7 @@ def compare_baseline(
                         title=spec.title,
                         message=(
                             f"Tool `{name}` input schema changed since baseline "
-                            f"({exp.get('schema_sha256')} -> {cur['schema_sha256']})."
+                            f"({exp.get('schema_sha256')} -> {cur['schema_sha256']}){diff_suffix}."
                         ),
                         remediation=spec.remediation,
                         source_file=probe.source_file,
@@ -185,6 +214,8 @@ def compare_baseline(
                             "tool": name,
                             "before": exp.get("schema_sha256"),
                             "after": cur["schema_sha256"],
+                            "added_fields": added_props,
+                            "removed_fields": removed_props,
                         },
                     )
                 )
