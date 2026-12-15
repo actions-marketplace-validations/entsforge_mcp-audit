@@ -98,8 +98,10 @@ def format_table(
     ]
     if report.probes:
         pct = context_window_percent(report.total_schema_tokens, context_window)
+        prefix = "" if report.token_counting_mode == "anthropic-exact" else "~"
+        mode_tag = "exact" if report.token_counting_mode == "anthropic-exact" else "est"
         summary_parts.append(
-            f"Schema tokens: ~{report.total_schema_tokens:,} ({pct:.1f}% of {context_window // 1000}k)"
+            f"Schema tokens: {prefix}{report.total_schema_tokens:,} ({pct:.1f}% of {context_window // 1000}k, {mode_tag})"
         )
     lines.append("  " + "  |  ".join(summary_parts))
 

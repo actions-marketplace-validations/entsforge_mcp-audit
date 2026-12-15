@@ -182,6 +182,7 @@ class AuditReport:
     suppressed_count: int = 0
     ignored_rules: list[str] = field(default_factory=list)
     ignored_servers: list[str] = field(default_factory=list)
+    token_counting_mode: str = "estimated"  # "estimated" | "anthropic-exact"
 
     @property
     def servers(self) -> list[ServerConfig]:
@@ -218,6 +219,7 @@ class AuditReport:
                 "severity_counts": self.count_by_severity(),
                 "probed_servers": len(self.probes),
                 "total_schema_tokens": self.total_schema_tokens,
+                "token_counting_mode": self.token_counting_mode,
             },
             "configs": [
                 {

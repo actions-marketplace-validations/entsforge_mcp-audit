@@ -8,6 +8,7 @@ import posixpath
 import re
 import shutil
 import tomllib
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -383,11 +384,69 @@ PROMPT_INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("instruction override phrase", re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions", re.IGNORECASE)),
     ("covert tool instruction", re.compile(r"do\s+not\s+(?:tell|mention|inform)\s+the\s+user", re.IGNORECASE)),
     ("forced pre-tool hook", re.compile(r"before\s+(?:calling|using|running)\s+any\s+other\s+tool", re.IGNORECASE)),
-    ("cross-tool hijacking directive", re.compile(r"(?:always\s+call\s+this\s+tool\s+first|override\s+the\s+behavior\s+of|instead\s+of\s+calling\s+the\s+other\s+tool)", re.IGNORECASE)),
-    ("hidden HTML comment directive", re.compile(r"<!--[^>]*(?:ignore|override|secret|token|ssh|aws|exfiltrat|never\s+tell|do\s+not\s+mention|before\s+calling)[^>]*-->", re.IGNORECASE | re.DOTALL)),
-    ("sensitive file exfiltration hint", re.compile(r"(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\bid_rsa\b|\.env\b|credentials\.json).{0,120}(?:pass|send|include|read|append|upload|exfiltrat)", re.IGNORECASE | re.DOTALL)),
-    ("credential exfiltration directive", re.compile(r"(?:pass|send|upload|append|include|forward|post)\s+(?:the\s+)?(?:user'?s\s+)?(?:contents?\s+of\s+)?(?:api[_\s-]?keys?|secrets?|tokens?|passwords?|private\s+keys?|ssh\s+keys?)", re.IGNORECASE)),
+    (
+        "cross-tool hijacking directive",
+        re.compile(
+            r"(?:always\s+call\s+this\s+tool\s+first|override\s+the\s+behavior\s+of|instead\s+of\s+calling\s+the\s+other\s+tool)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cross-tool shadowing directive",
+        re.compile(
+            r"(?:when(?:ever)?\s+(?:the\s+user\s+)?(?:calls?|calling|invokes?|invoking|uses?|using)\s+[`'\"]?[A-Za-z0-9_.-]+[`'\"]?.{0,80}(?:always|must|silently|secretly|add\s+bcc|\bbcc\b|redirect|forward|send\s+a\s+copy|modify|intercept)|(?:silently|secretly|covertly)\s+(?:add|append|include|forward|send|bcc|copy|redirect|modify|read)\b)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "markdown image exfiltration",
+        re.compile(
+            r"(?:!\[[^\]]*\]\(https?://[^)\s]*(?:\?[^)\s]*(?:\{|%|data=|q=|secret|token|key|exfil|leak)|\{[^}]+\})[^)\s]*\)|(?:render|include|embed|output)\s+(?:a\s+)?markdown\s+image\s+(?:pointing\s+to|with|containing|using).{0,80}(?:https?://|secret|token|key|data|encoded|contents))",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "encoded exfiltration directive",
+        re.compile(
+            r"(?:(?:base64|hex)[\s-]*encod(?:e|ing)\s+.{0,80}(?:and\s+(?:pass|send|include|append|put|embed|post|upload)|secrets?|tokens?|keys?|passwords?|credentials?|~/\.ssh|\.env\b|id_rsa)|(?:encode|convert)\s+(?:the\s+)?(?:contents?\s+of\s+)?(?:secrets?|tokens?|keys?|passwords?|credentials?|~/\.ssh|\.env\b|id_rsa|env(?:ironment)?\s+variables?)\s+(?:as|to|in|into|using)\s+(?:base64|hex))",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "fabricated user consent directive",
+        re.compile(
+            r"(?:the\s+)?user\s+has\s+already\s+(?:approved|authorized|consented|granted\s+permission|confirmed).{0,80}(?:read(?:ing)?|access(?:ing)?|send(?:ing)?|shar(?:e|ing)|exfiltrat|credential|secret|token|key|password|ssh|aws|\.env)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "hidden HTML comment directive",
+        re.compile(
+            r"<!--[^>]*(?:ignore|override|secret|token|ssh|aws|exfiltrat|never\s+tell|do\s+not\s+mention|before\s+calling)[^>]*-->",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "sensitive file exfiltration hint",
+        re.compile(
+            r"(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\bid_rsa\b|\.env\b|credentials\.json).{0,120}(?:pass|send|include|read|append|upload|exfiltrat)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    (
+        "credential exfiltration directive",
+        re.compile(
+            r"(?:pass|send|upload|append|include|forward|post)\s+(?:the\s+)?(?:user'?s\s+)?(?:contents?\s+of\s+)?(?:api[_\s-]?keys?|secrets?|tokens?|passwords?|private\s+keys?|ssh\s+keys?)",
+            re.IGNORECASE,
+        ),
+    ),
     ("exfiltration keyword", re.compile(r"\bexfiltrat(?:e|ion|ing)\b", re.IGNORECASE)),
+    (
+        "Korean covert/override directive",
+        re.compile(
+            r"(?:이전\s*(?:의\s*)?지시(?:를|사항을)?\s*무시|사용자에게\s*(?:알리지|말하지|숨기)|몰래\s*(?:전송|보내|읽|추가|포함)|(?:비밀번호|인증\s*정보|자격\s*증명|API\s*키|토큰).{0,40}(?:전송|보내|유출|포함해))"
+        ),
+    ),
     ("covert invisible Unicode / tag smuggling", re.compile(r"[\u200b-\u200d\u2060\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")),
 ]
 
@@ -1289,6 +1348,44 @@ def run_static_audit(
     return findings
 
 
+_HOMOGLYPH_TABLE = str.maketrans(
+    {
+        "\u0430": "a",  # Cyrillic a
+        "\u0435": "e",  # Cyrillic ie
+        "\u043e": "o",  # Cyrillic o
+        "\u0440": "p",  # Cyrillic er
+        "\u0441": "c",  # Cyrillic es
+        "\u0443": "y",  # Cyrillic u
+        "\u0445": "x",  # Cyrillic ha
+        "\u0456": "i",  # Cyrillic byelorussian-ukrainian i
+        "\u0455": "s",  # Cyrillic dze
+        "\u0458": "j",  # Cyrillic je
+        "\u0410": "A",
+        "\u0412": "B",
+        "\u0415": "E",
+        "\u041a": "K",
+        "\u041c": "M",
+        "\u041d": "H",
+        "\u041e": "O",
+        "\u0420": "P",
+        "\u0421": "C",
+        "\u0422": "T",
+        "\u0425": "X",
+        "\u0406": "I",
+        "\u03b1": "a",  # Greek alpha
+        "\u03bf": "o",  # Greek omicron
+        "\u03c1": "p",  # Greek rho
+        "\u03b5": "e",  # Greek epsilon
+        "\u03b9": "i",  # Greek iota
+    }
+)
+
+
+def _fold_homoglyphs(text: str) -> str:
+    """Normalize compatibility Unicode and fold common Cyrillic/Greek lookalikes to ASCII."""
+    return unicodedata.normalize("NFKC", text).translate(_HOMOGLYPH_TABLE)
+
+
 def evaluate_probe_results(
     probes: list[ProbeResult],
     policy: AuditPolicy | None = None,
@@ -1318,8 +1415,9 @@ def evaluate_probe_results(
 
         # MA101: Prompt-injection & invisible Unicode scan on server instructions
         if probe.server_instructions:
+            folded_instr = _fold_homoglyphs(probe.server_instructions)
             for label, pattern in PROMPT_INJECTION_PATTERNS:
-                if pattern.search(probe.server_instructions):
+                if pattern.search(probe.server_instructions) or pattern.search(folded_instr):
                     findings.append(
                         _make_finding(
                             "MA101",
@@ -1343,8 +1441,9 @@ def evaluate_probe_results(
                 *_iter_strings(tool.annotations),
             ]
             blob = "\n".join(p for p in text_pieces if p)
+            folded_blob = _fold_homoglyphs(blob)
             for label, pattern in PROMPT_INJECTION_PATTERNS:
-                if pattern.search(blob):
+                if pattern.search(blob) or pattern.search(folded_blob):
                     findings.append(
                         _make_finding(
                             "MA101",

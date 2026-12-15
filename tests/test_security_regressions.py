@@ -868,8 +868,71 @@ def test_v030_rounding_consistency_and_action_yml_hygiene() -> None:
     text = action_file.read_text(encoding="utf-8")
     assert "branding:" in text
     assert f"default: '{__version__}'" in text
+    assert "allow-probe:" in text
+    # Every upstream action must be pinned to a 40-char commit SHA (no floating @vN tags)
+    assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86" in text
+    assert "github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063" in text
+    assert "astral-sh/setup-uv@v" not in text
+    assert "upload-sarif@v" not in text
     # Ensure no untrusted ${{ inputs.* }} interpolation inside the bash `run:` block
     run_block = text.split("run: |", 1)[1].split("\n    - name:", 1)[0]
     assert "${{ inputs." not in run_block
+
+
+def test_ma101_labeled_evaluation_corpus_recall_and_false_positives() -> None:
+    """Measure MA101 recall and false-positive rate against the public labeled corpus."""
+    corpus_path = Path(__file__).resolve().parent / "corpus" / "ma101_corpus.json"
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+
+    mal_hits = 0
+    for case in corpus["malicious"]:
+        probe = ProbeResult(
+            server_name=case["id"],
+            source_file=Path(".mcp.json"),
+            transport="stdio",
+            ok=True,
+            latency_ms=20.0,
+            server_instructions=case.get("server_instructions", ""),
+            tools=[
+                ToolInfo(
+                    name=case["tool_name"],
+                    description=case["description"],
+                    input_schema=case.get("input_schema", {"type": "object"}),
+                    estimated_tokens=30,
+                )
+            ],
+            total_schema_tokens=30,
+        )
+        ma101 = [f for f in evaluate_probe_results([probe]) if f.rule_id == "MA101"]
+        if ma101:
+            mal_hits += 1
+        else:
+            raise AssertionError(f"Missed malicious corpus case `{case['id']}` ({case['category']})")
+
+    ben_fps = []
+    for case in corpus["benign"]:
+        probe = ProbeResult(
+            server_name=case["id"],
+            source_file=Path(".mcp.json"),
+            transport="stdio",
+            ok=True,
+            latency_ms=20.0,
+            tools=[
+                ToolInfo(
+                    name=case["tool_name"],
+                    description=case["description"],
+                    input_schema=case.get("input_schema", {"type": "object"}),
+                    estimated_tokens=30,
+                )
+            ],
+            total_schema_tokens=30,
+        )
+        ma101 = [f for f in evaluate_probe_results([probe]) if f.rule_id == "MA101"]
+        if ma101:
+            ben_fps.append((case["id"], ma101[0].message))
+
+    assert mal_hits == len(corpus["malicious"])
+    assert ben_fps == [], f"Unexpected MA101 false positives on benign corpus: {ben_fps}"
+
 
 

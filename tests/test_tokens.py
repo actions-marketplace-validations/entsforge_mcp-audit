@@ -8,6 +8,7 @@ from mcp_audit.models import ProbeResult, ToolInfo
 from mcp_audit.tokens import (
     build_token_profile,
     context_window_percent,
+    count_anthropic_tool_tokens,
     estimate_text_tokens,
     estimate_tool_schema_tokens,
     render_share_bar,
@@ -89,3 +90,66 @@ def test_build_token_profile_and_share_bar() -> None:
     assert render_share_bar(90.0, width=20) == "[##################--]"
     assert render_share_bar(0.5, width=20) == "[#-------------------]"
     assert render_share_bar(0.0, width=20) == "[--------------------]"
+
+
+def test_estimator_calibration_against_tiktoken_reference_schemas() -> None:
+    """Verify zero-dependency estimator stays within +/-15% of verified cl100k_base/o200k_base counts."""
+    # Reference schemas with ground-truth token counts measured via tiktoken (o200k_base + 12 framing)
+    samples = [
+        (
+            "get_current_time",
+            "Get current time in a specific timezone.",
+            {
+                "type": "object",
+                "properties": {
+                    "timezone": {
+                        "type": "string",
+                        "description": "IANA timezone name (e.g., 'America/New_York', 'Europe/London').",
+                    }
+                },
+                "required": ["timezone"],
+            },
+            68,
+        ),
+        (
+            "search_documentation",
+            "Search official cloud documentation with optional service filter, topic tags, and maximum result limit.",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search query keywords or phrase."},
+                    "service": {"type": "string", "description": "Optional service identifier (e.g., s3, lambda)."},
+                    "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50},
+                },
+                "required": ["query"],
+            },
+            106,
+        ),
+    ]
+    for name, desc, schema, ref_o200k in samples:
+        est = estimate_tool_schema_tokens(name, desc, schema)
+        rel_err = abs(est - ref_o200k) / ref_o200k
+        assert rel_err <= 0.15, f"{name}: est={est} vs ref={ref_o200k} ({rel_err:.1%})"
+
+
+def test_count_anthropic_tool_tokens_marginal_math(monkeypatch) -> None:
+    """Verify --exact helper subtracts base message tokens cleanly without external network calls."""
+    calls: list[dict] = []
+
+    def _fake_post(payload: dict, *, api_key: str, timeout: float = 10.0) -> int:
+        assert api_key == "sk-ant-test-key"
+        calls.append(payload)
+        return 10 if "tools" not in payload else 540
+
+    monkeypatch.setattr("mcp_audit.tokens._post_anthropic_count_tokens", _fake_post)
+    tools = [ToolInfo(name="fetch", description="Fetch URL", input_schema={"type": "object"})]
+    marginal, base = count_anthropic_tool_tokens(tools, api_key="sk-ant-test-key")
+    assert base == 10
+    assert marginal == 530
+    assert len(calls) == 2
+
+    # Reusing base_input_tokens avoids a redundant baseline API call
+    marginal2, base2 = count_anthropic_tool_tokens(tools, api_key="sk-ant-test-key", base_input_tokens=base)
+    assert base2 == 10
+    assert marginal2 == 530
+    assert len(calls) == 3

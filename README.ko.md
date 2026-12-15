@@ -103,21 +103,23 @@ Findings
 
 `mcp-audit`은 알려진 시크릿 형식(`ghp_***`, `****`)을 터미널, JSON, Markdown, SARIF, `discover`, `--dry-run` 출력에서 자동 마스킹합니다. 모든 비표준 형식을 100% 보장할 수는 없으므로 로그를 외부에 공유하기 전 한 번 더 확인하세요.
 
-## 실측 토큰 벤치마크 (공식/인기 MCP 서버 10종)
+## 실측 토큰 벤치마크 (전체 스키마 선로딩 최악 기준)
 
-실제 PyPI MCP 서버 **10종(총 114개 도구)**을 `mcp-audit probe --sort tokens`로 라이브 프로빙한 결과입니다:
+실제 PyPI MCP 서버 **10종(총 114개 도구)**을 `mcp-audit probe --sort tokens`로 라이브 프로빙하고 `tiktoken`과 직접 대조했습니다 (`o200k_base` 대비 **합계 +2.0% / 도구당 MAPE 5.2%**, `cl100k_base` 대비 **+4.7% / 7.4%**):
 
-| 서버 | 도구 수 | 추정 토큰 | 128k 컨텍스트 % | 가장 무거운 도구 |
-| --- | ---: | ---: | ---: | --- |
-| `excel-mcp-server` | 46 | ~19,388 | 15.1% | `create_chart` (~2,648t) |
-| `arxiv-mcp-server` | 19 | ~5,208 | 4.1% | `search_papers` (~642t) |
-| `awslabs.aws-documentation-mcp-server` | 5 | ~4,659 | 3.6% | `search_documentation` (~1,258t) |
-| `awslabs.terraform-mcp-server` | 7 | ~4,647 | 3.6% | `ExecuteTerragruntCommand` (~876t) |
-| `wikipedia-mcp` | 22 | ~2,655 | 2.1% | `wikipedia_summarize_article_for_query` (~160t) |
-| *그 외 5종 (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~4,839 | 3.8% | `markitdown` (전체 ~103t) |
-| **합계 (10개 서버)** | **114** | **~41,396** | **32.3%** | **`MA101` 오탐 0건** |
+| 서버 | 도구 수 | `mcp-audit` 추정 | `o200k_base` | 128k 컨텍스트 % | 가장 무거운 도구 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `excel-mcp-server` | 46 | ~14,312 | 13,834 | 11.2% | `create_chart` |
+| `arxiv-mcp-server` | 19 | ~3,907 | 3,954 | 3.1% | `search_papers` |
+| `awslabs.aws-documentation-mcp-server` | 5 | ~3,507 | 3,487 | 2.7% | `search_documentation` |
+| `awslabs.terraform-mcp-server` | 7 | ~3,471 | 3,488 | 2.7% | `ExecuteTerragruntCommand` |
+| `wikipedia-mcp` | 22 | ~2,016 | 1,850 | 1.6% | `wikipedia_summarize_article_for_query` |
+| *그 외 5종 (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~3,651 | 3,659 | 2.9% | `markitdown` (전체 ~78t) |
+| **합계 (10개 서버, 선로딩 최악 기준)** | **114** | **~30,864** | **30,272** | **24.1%** | — |
 
-전체 10개 서버 비교표, 측정 방식, 재현용 설정 파일은 [docs/BENCHMARK.md](docs/BENCHMARK.md)에서 확인할 수 있습니다.
+- 지연 로딩(tool search)을 지원하는 클라이언트는 매 턴 더 적은 스키마를 싣습니다. Claude 정확한 토큰 수가 필요하면 `--exact` 옵션(`ANTHROPIC_API_KEY` 필요, 도구 스키마를 `api.anthropic.com`으로 전송)을 사용할 수 있습니다.
+- `MA101` 평가 결과: 공개 라벨링 코퍼스([tests/corpus/ma101_corpus.json](tests/corpus/ma101_corpus.json)) 기준 **악성 15/15 탐지**, **까다로운 정상 0/10 오탐**, 위 **10개 실제 서버 114개 도구 0/114 오탐**.
+- 전체 10개 서버 비교표, 측정 방식, 재현용 설정 파일은 [docs/BENCHMARK.md](docs/BENCHMARK.md)에서 확인할 수 있습니다.
 
 ## 검사 규칙
 
@@ -197,7 +199,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.3.0
+    rev: v0.3.1
     hooks:
       - id: mcp-audit
 ```
@@ -215,11 +217,13 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-      - uses: entsforge/mcp-audit@v0.3.0
+      - uses: entsforge/mcp-audit@v0.3.1
         with:
           fail-on: high
           upload-sarif: true
 ```
+
+> **CI 보안 참고:** GitHub Action은 기본적으로 정적 `scan`과 `--no-config`로 동작하며, `allow-probe: true`를 명시하지 않으면 라이브 `probe` 실행을 거부합니다. 신뢰할 수 없는 포크 PR이나 `pull_request_target`에서는 절대 `probe`를 켜지 마세요.
 
 ## 로컬 개발
 

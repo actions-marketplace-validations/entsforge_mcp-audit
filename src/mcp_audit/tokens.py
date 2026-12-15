@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.error
+import urllib.request
 from typing import Any
+
+ANTHROPIC_COUNT_TOKENS_URL = "https://api.anthropic.com/v1/messages/count_tokens"
+DEFAULT_EXACT_MODEL = "claude-sonnet-4-20250514"
 
 # Regex splitting text into BPE-like chunks: words, numbers, CJK chars, punctuation runs
 _TOKEN_CHUNK_RE = re.compile(
@@ -19,7 +24,8 @@ _TOKEN_CHUNK_RE = re.compile(
 def estimate_text_tokens(text: str) -> int:
     """Estimate BPE token count for arbitrary text without external tokenizers.
 
-    Calibrated against cl100k_base / o200k_base on JSON tool schemas and English/CJK prose.
+    Calibrated against cl100k_base and o200k_base across 114 real MCP tool schemas
+    (see `tests/test_tokens.py` and `docs/BENCHMARK.md` for measured error rates).
     """
     if not text:
         return 0
@@ -28,27 +34,33 @@ def estimate_text_tokens(text: str) -> int:
     for match in _TOKEN_CHUNK_RE.finditer(text):
         chunk = match.group(0)
         if chunk.isspace():
-            # Whitespace usually merges into adjacent tokens unless long/newlines
-            tokens += 0.25 if len(chunk) <= 2 else len(chunk) / 4.0
+            # Single spaces merge into the following BPE token; newlines/indentation add tokens
+            if chunk == " ":
+                tokens += 0.05
+            elif "\n" in chunk:
+                tokens += chunk.count("\n") * 0.75 + max(0.0, (len(chunk) - chunk.count("\n")) / 4.0)
+            else:
+                tokens += len(chunk) / 4.0
         elif len(chunk) == 1 and ord(chunk) >= 0x3000:
             # CJK / Hangul characters average ~1.3 tokens in English-centric BPE
             tokens += 1.3
         elif chunk.isdigit():
-            # Digits pack ~2-3 per token
-            tokens += max(1.0, len(chunk) / 2.5)
+            # Digits pack ~2.5-3 per token
+            tokens += max(1.0, len(chunk) / 2.8)
         elif chunk[0].isalpha() or chunk[0] == "_":
-            # Common short words are 1 token; snake_case / camelCase / long words split
-            if len(chunk) <= 5:
+            # Common JSON/English words (<= 9 chars like `description`, `properties`) are ~1 token
+            if len(chunk) <= 9 and "_" not in chunk and not re.search(r"[a-z][A-Z]", chunk):
                 tokens += 1.0
             else:
                 parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z]|$)|[0-9]+", chunk)
                 if len(parts) > 1:
-                    tokens += sum(max(1.0, len(p) / 5.5) for p in parts)
+                    # Underscore/camelCase pieces average ~0.85-1.0 tokens per subword
+                    tokens += sum(max(0.85, len(p) / 6.5) for p in parts)
                 else:
-                    tokens += max(1.0, len(chunk) / 4.8)
+                    tokens += max(1.0, len(chunk) / 6.2)
         else:
-            # JSON syntax punctuation: ~0.65 tokens on average after BPE merges (e.g. `": "`, `",`)
-            tokens += 0.65
+            # JSON syntax punctuation (`":"`, `","`, `{"`, `"}`) merges heavily in BPE
+            tokens += 0.42
 
     return max(1, round(tokens))
 
@@ -127,3 +139,69 @@ def build_token_profile(
         "total_context_pct": total_ctx_pct,
         "servers": servers,
     }
+
+
+def _post_anthropic_count_tokens(
+    payload: dict[str, Any],
+    *,
+    api_key: str,
+    timeout: float = 10.0,
+) -> int:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        ANTHROPIC_COUNT_TOKENS_URL,
+        data=body,
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:200]
+        raise RuntimeError(f"Anthropic count_tokens HTTP {exc.code}: {detail}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"Anthropic count_tokens request failed: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("input_tokens"), int):
+        raise RuntimeError(f"Unexpected count_tokens response: {data!r}")
+    return int(data["input_tokens"])
+
+
+def count_anthropic_tool_tokens(
+    tools: list[Any],
+    *,
+    api_key: str,
+    model: str = DEFAULT_EXACT_MODEL,
+    timeout: float = 10.0,
+    base_input_tokens: int | None = None,
+) -> tuple[int, int]:
+    """Measure exact marginal Claude input tokens for `tools` via Anthropic's count_tokens API.
+
+    Note: Opt-in only (`--exact`). Sends serialized tool definitions to `api.anthropic.com`.
+    Returns `(tool_schema_tokens, base_input_tokens)` so callers can reuse `base_input_tokens`.
+    """
+    if not tools:
+        return 0, base_input_tokens or 0
+
+    base_payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": "."}],
+    }
+    if base_input_tokens is None:
+        base_input_tokens = _post_anthropic_count_tokens(base_payload, api_key=api_key, timeout=timeout)
+
+    anthropic_tools = [
+        {
+            "name": str(getattr(t, "name", "")),
+            "description": str(getattr(t, "description", "") or ""),
+            "input_schema": getattr(t, "input_schema", None) or {"type": "object", "properties": {}},
+        }
+        for t in tools
+    ]
+    with_tools_payload = {**base_payload, "tools": anthropic_tools}
+    total_with_tools = _post_anthropic_count_tokens(with_tools_payload, api_key=api_key, timeout=timeout)
+    return max(0, total_with_tools - base_input_tokens), base_input_tokens

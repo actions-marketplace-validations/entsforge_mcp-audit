@@ -12,9 +12,13 @@ inputs:
     required: false
     default: '.'
   command:
-    description: 'Subcommand to run: scan (static, safe) or probe (live JSON-RPC).'
+    description: 'Subcommand to run: scan (static, default & safe for CI) or probe (requires allow-probe: true).'
     required: false
     default: 'scan'
+  allow-probe:
+    description: 'Explicit opt-in required when command is probe. WARNING: probe executes configured commands; NEVER enable on untrusted fork PRs or pull_request_target.'
+    required: false
+    default: 'false'
   fail-on:
     description: 'Minimum severity that fails the step (critical, high, medium, low, info, none).'
     required: false
@@ -38,7 +42,7 @@ inputs:
   version:
     description: 'Pinned mcp-audit-kit version from PyPI.'
     required: false
-    default: '0.3.0'
+    default: '0.3.1'
   extra-args:
     description: 'Optional additional CLI flags (e.g. --sort tokens --timeout 20).'
     required: false
@@ -56,7 +60,7 @@ runs:
   using: 'composite'
   steps:
     - name: Set up uv
-      uses: astral-sh/setup-uv@v5
+      uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
     - name: Run mcp-audit
       id: audit
@@ -64,6 +68,7 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_ALLOW_PROBE: ${{ inputs.allow-probe }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_OUTPUT: ${{ inputs.output }}
@@ -76,6 +81,11 @@ runs:
 
         if [[ "$INPUT_COMMAND" != "scan" && "$INPUT_COMMAND" != "probe" ]]; then
           echo "::error::Unsupported command '$INPUT_COMMAND'. Expected 'scan' or 'probe'."
+          exit 2
+        fi
+
+        if [[ "$INPUT_COMMAND" == "probe" && "$INPUT_ALLOW_PROBE" != "true" ]]; then
+          echo "::error::Refusing to run 'probe' in CI without 'allow-probe: true'. Live probing executes configured server commands and must NOT be run on untrusted PRs or pull_request_target."
           exit 2
         fi
 
@@ -113,6 +123,6 @@ runs:
 
     - name: Upload SARIF to GitHub Code Scanning
       if: always() && inputs.upload-sarif == 'true' && steps.audit.outputs.report-file != ''
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
       with:
         sarif_file: ${{ steps.audit.outputs.report-file }}

@@ -103,21 +103,23 @@ Findings
 
 `mcp-audit` redacts known secret formats (`ghp_***`, `****`) across terminal, JSON, Markdown, SARIF, `discover`, and `--dry-run` outputs. Redaction is best-effort—review logs before sharing them publicly.
 
-## Real-World Token Benchmark
+## Real-World Token Benchmark (Eager-Loading Worst Case)
 
-We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe --sort tokens`:
+We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe --sort tokens` and verified our zero-dependency estimator against `tiktoken` (`o200k_base`: **+2.0% aggregate / 5.2% per-tool MAPE**; `cl100k_base`: **+4.7% / 7.4% MAPE**):
 
-| Server | Tools | Est. Tokens | 128k Ctx % | Heaviest Tool |
-| --- | ---: | ---: | ---: | --- |
-| `excel-mcp-server` | 46 | ~19,388 | 15.1% | `create_chart` (~2,648t) |
-| `arxiv-mcp-server` | 19 | ~5,208 | 4.1% | `search_papers` (~642t) |
-| `awslabs.aws-documentation-mcp-server` | 5 | ~4,659 | 3.6% | `search_documentation` (~1,258t) |
-| `awslabs.terraform-mcp-server` | 7 | ~4,647 | 3.6% | `ExecuteTerragruntCommand` (~876t) |
-| `wikipedia-mcp` | 22 | ~2,655 | 2.1% | `wikipedia_summarize_article_for_query` (~160t) |
-| *+ 5 lighter servers (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~4,839 | 3.8% | `markitdown` (~103t total) |
-| **Total (10 servers)** | **114** | **~41,396** | **32.3%** | **0 `MA101` false positives** |
+| Server | Tools | `mcp-audit` Est. | `o200k_base` | 128k Ctx % | Heaviest Tool |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `excel-mcp-server` | 46 | ~14,312 | 13,834 | 11.2% | `create_chart` |
+| `arxiv-mcp-server` | 19 | ~3,907 | 3,954 | 3.1% | `search_papers` |
+| `awslabs.aws-documentation-mcp-server` | 5 | ~3,507 | 3,487 | 2.7% | `search_documentation` |
+| `awslabs.terraform-mcp-server` | 7 | ~3,471 | 3,488 | 2.7% | `ExecuteTerragruntCommand` |
+| `wikipedia-mcp` | 22 | ~2,016 | 1,850 | 1.6% | `wikipedia_summarize_article_for_query` |
+| *+ 5 lighter servers (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~3,651 | 3,659 | 2.9% | `markitdown` (~78t total) |
+| **Total (10 servers, eager-loading worst case)** | **114** | **~30,864** | **30,272** | **24.1%** | — |
 
-See the full 10-server table, methodology, and reproducible config in [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
+- Clients using deferred/lazy tool search load fewer schemas per turn. For exact Claude token counts, pass `--exact` (opt-in; requires `ANTHROPIC_API_KEY` and sends probed tool schemas to `api.anthropic.com`).
+- `MA101` evaluation: **15/15** recall on [tests/corpus/ma101_corpus.json](https://github.com/entsforge/mcp-audit/blob/main/tests/corpus/ma101_corpus.json), **0/10** benign corpus FPs, and **0/114** FPs on these 10 production servers.
+- Full 10-server table, methodology, and reproducible config: [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
 
 ## Rules
 
@@ -197,7 +199,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.3.0
+    rev: v0.3.1
     hooks:
       - id: mcp-audit
 ```
@@ -215,11 +217,13 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-      - uses: entsforge/mcp-audit@v0.3.0
+      - uses: entsforge/mcp-audit@v0.3.1
         with:
           fail-on: high
           upload-sarif: true
 ```
+
+> **CI Security Note:** The GitHub Action defaults to static `scan` with `--no-config`. Live `probe` is blocked unless `allow-probe: true` is explicitly set—never enable `probe` on untrusted fork PRs or `pull_request_target` workflows.
 
 ## Development
 

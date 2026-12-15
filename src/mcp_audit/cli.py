@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -28,6 +29,7 @@ from mcp_audit.rules import (
     filter_findings_with_policy,
     run_static_audit,
 )
+from mcp_audit.tokens import DEFAULT_EXACT_MODEL, count_anthropic_tool_tokens
 
 
 def _parse_severity(value: str) -> Severity | None:
@@ -162,6 +164,19 @@ def _add_common_audit_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=4,
         help="Maximum concurrent MCP servers to live-probe in parallel (default: 4).",
+    )
+    parser.add_argument(
+        "--exact",
+        action="store_true",
+        help=(
+            "Opt-in: count exact Claude tool-schema tokens via Anthropic count_tokens API "
+            "(requires ANTHROPIC_API_KEY; sends tool schemas to api.anthropic.com)."
+        ),
+    )
+    parser.add_argument(
+        "--exact-model",
+        default=DEFAULT_EXACT_MODEL,
+        help=f"Anthropic model ID used with --exact (default: {DEFAULT_EXACT_MODEL}).",
     )
 
 
@@ -349,6 +364,7 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
             print(out_text)
         return 0
 
+    token_mode = "estimated"
     if effective_probe:
         targets = [
             srv
@@ -372,6 +388,33 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
                 for srv in targets
             ]
 
+        if args.exact:
+            api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+            if not api_key:
+                print(
+                    "Error: --exact requires ANTHROPIC_API_KEY to be set "
+                    "(note: --exact sends probed tool schemas to api.anthropic.com).",
+                    file=sys.stderr,
+                )
+                return 2
+            base_tokens: int | None = None
+            for p in probes:
+                if not p.ok or not p.tools:
+                    continue
+                try:
+                    exact_total, base_tokens = count_anthropic_tool_tokens(
+                        p.tools,
+                        api_key=api_key,
+                        model=args.exact_model,
+                        timeout=max(10.0, args.timeout),
+                        base_input_tokens=base_tokens,
+                    )
+                    p.total_schema_tokens = exact_total
+                except RuntimeError as exc:
+                    print(f"Error counting exact tokens for `{p.server_name}`: {exc}", file=sys.stderr)
+                    return 2
+            token_mode = "anthropic-exact"
+
         probes = _sort_probes(probes, args.sort)
         raw_findings.extend(evaluate_probe_results(probes, policy=policy, apply_ignores=False))
 
@@ -391,6 +434,7 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
         suppressed_count=suppressed,
         ignored_rules=sorted(policy.ignore_rules),
         ignored_servers=sorted(policy.ignore_servers),
+        token_counting_mode=token_mode,
     )
     color = supports_color(args.no_color) and args.output is None
     rendered = _render_report(
