@@ -1,4 +1,4 @@
-name: 'MCP Audit'
+name: 'MCP Audit Kit'
 description: 'Zero-dependency security linter, config auditor, and context-token budget profiler for MCP servers.'
 author: 'entsforge'
 
@@ -42,7 +42,7 @@ inputs:
   version:
     description: 'Pinned mcp-audit-kit version from PyPI.'
     required: false
-    default: '0.3.1'
+    default: '0.3.2'
   extra-args:
     description: 'Optional additional CLI flags (e.g. --sort tokens --timeout 20).'
     required: false
