@@ -1,0 +1,87 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.3", "/tmp"]
+    },
+    "memory": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory@2.2.3"]
+    },
+    "everything": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything@2.4.1"]
+    },
+    "sequential-thinking": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-sequential-thinking@2.2.1"]
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github@2025.4.8"]
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@0.0.87"]
+    },
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@4.9.9"]
+    },
+    "chrome-devtools": {
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.16.0"]
+    },
+    "desktop-commander": {
+      "command": "npx",
+      "args": ["-y", "@wonderwhy-er/desktop-commander@0.3.6"]
+    },
+    "repomix": {
+      "command": "npx",
+      "args": ["-y", "repomix@1.19.0", "--mcp"]
+    },
+    "excel": {
+      "command": "uvx",
+      "args": ["excel-mcp-server==2.5.4", "stdio"]
+    },
+    "arxiv": {
+      "command": "uvx",
+      "args": ["arxiv-mcp-server==0.8.2"]
+    },
+    "aws-docs": {
+      "command": "uvx",
+      "args": ["awslabs.aws-documentation-mcp-server==1.2.8"],
+      "env": { "FASTMCP_LOG_LEVEL": "ERROR" }
+    },
+    "aws-terraform": {
+      "command": "uvx",
+      "args": ["--with", "mcp<2", "awslabs.terraform-mcp-server==1.0.18"],
+      "env": { "FASTMCP_LOG_LEVEL": "ERROR" }
+    },
+    "aws-cdk": {
+      "command": "uvx",
+      "args": ["--with", "mcp<2", "awslabs.cdk-mcp-server==1.0.15"],
+      "env": { "FASTMCP_LOG_LEVEL": "ERROR" }
+    },
+    "wikipedia": {
+      "command": "uvx",
+      "args": ["wikipedia-mcp==2.0.1"]
+    },
+    "duckduckgo": {
+      "command": "uvx",
+      "args": ["duckduckgo-mcp-server==0.7.0"]
+    },
+    "time": {
+      "command": "uvx",
+      "args": ["mcp-server-time==2026.12.5"]
+    },
+    "fetch": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch==2026.12.11"]
+    },
+    "markitdown": {
+      "command": "uvx",
+      "args": ["--prerelease", "allow", "markitdown-mcp==0.0.1a9"]
+    }
+  }
+}

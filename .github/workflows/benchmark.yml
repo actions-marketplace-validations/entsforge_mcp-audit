@@ -1,0 +1,94 @@
+name: Benchmark 20 MCP Servers
+
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install mcp-audit
+        run: uv sync --dev
+
+      - name: Run 20-server live probe & tiktoken calibration
+        run: |
+          uv run --with tiktoken python - << 'PY'
+          import json
+          from pathlib import Path
+          import tiktoken
+          from mcp_audit.discovery import parse_config_file
+          from mcp_audit.probe import probe_server
+          from mcp_audit.rules import evaluate_probe_results
+          from mcp_audit.tokens import estimate_tool_schema_tokens
+
+          cfg = parse_config_file(Path("examples/benchmark_20.mcp.json"), "generic", "explicit")
+          enc100 = tiktoken.get_encoding("cl100k_base")
+          enc200 = tiktoken.get_encoding("o200k_base")
+
+          rows = []
+          for srv in cfg.servers:
+              res = probe_server(srv, timeout=60.0)
+              if not res.ok:
+                  rows.append({"name": srv.name, "ok": False, "error": res.error})
+                  print(f"{srv.name:<22} FAIL: {res.error}")
+                  continue
+              s_est = s_100 = s_200 = 0
+              heaviest_name, heaviest_tok = "", -1
+              tool_errs_100, tool_errs_200 = [], []
+              for t in res.tools:
+                  payload = {
+                      "name": t.name,
+                      "description": t.description or "",
+                      "inputSchema": t.input_schema or {"type": "object", "properties": {}},
+                  }
+                  ser = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                  est = estimate_tool_schema_tokens(t.name, t.description, t.input_schema)
+                  t100 = len(enc100.encode(ser)) + 12
+                  t200 = len(enc200.encode(ser)) + 12
+                  s_est += est
+                  s_100 += t100
+                  s_200 += t200
+                  tool_errs_100.append(abs(est - t100) / t100 * 100.0)
+                  tool_errs_200.append(abs(est - t200) / t200 * 100.0)
+                  if est > heaviest_tok:
+                      heaviest_tok = est
+                      heaviest_name = t.name
+              ma101 = [f for f in evaluate_probe_results([res]) if f.rule_id == "MA101"]
+              rows.append({
+                  "name": srv.name,
+                  "runner": srv.command,
+                  "pkg": next((a for a in srv.args if "@" in a or "==" in a), srv.args[0] if srv.args else ""),
+                  "ok": True,
+                  "latency_ms": round(res.latency_ms, 1),
+                  "tools": len(res.tools),
+                  "est": s_est,
+                  "cl100k": s_100,
+                  "o200k": s_200,
+                  "heaviest_tool": heaviest_name,
+                  "heaviest_tokens": heaviest_tok,
+                  "ma101_count": len(ma101),
+                  "ma101_samples": [f.message for f in ma101[:3]],
+                  "tool_errs_100": tool_errs_100,
+                  "tool_errs_200": tool_errs_200,
+              })
+              print(
+                  f"{srv.name:<22} OK  tools={len(res.tools):>3}  est={s_est:>6}  "
+                  f"o200k={s_200:>6} ({(s_est-s_200)/s_200:>+5.1%})  cl100k={s_100:>6}  ma101={len(ma101)}"
+              )
+
+          Path("benchmark_20_results.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: benchmark-20-results
+          path: benchmark_20_results.json
