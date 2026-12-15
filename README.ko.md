@@ -101,7 +101,7 @@ Findings
 
 ![mcp-audit pipeline](docs/assets/pipeline-ko.svg)
 
-탐지된 API 키·토큰은 터미널, JSON, Markdown, SARIF 등 모든 출력에서 `ghp_***` 또는 `****` 형태로 자동 마스킹되므로 CI 로그에 원문이 노출되지 않습니다.
+`mcp-audit`은 알려진 시크릿 형식(`ghp_***`, `****`)을 터미널, JSON, Markdown, SARIF, `discover`, `--dry-run` 출력에서 자동 마스킹합니다. 모든 비표준 형식을 100% 보장할 수는 없으므로 로그를 외부에 공유하기 전 한 번 더 확인하세요.
 
 ## 검사 규칙
 
@@ -180,7 +180,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.5
+    rev: v0.2.6
     hooks:
       - id: mcp-audit
 ```

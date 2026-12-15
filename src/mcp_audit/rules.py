@@ -17,9 +17,9 @@ from urllib.parse import parse_qsl, urlparse, urlsplit
 from mcp_audit.models import ConfigFile, Finding, ProbeResult, RuleSpec, ServerConfig, Severity
 from mcp_audit.redaction import (
     SECRET_VALUE_PATTERNS,
-    SENSITIVE_KEY_RE,
     SENSITIVE_QUERY_KEY_RE,
     is_sensitive_flag,
+    is_sensitive_key_name,
     redact_secret,
     redact_text,
     redact_url,
@@ -482,25 +482,26 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                     )
                 return
 
-        # 2. Authorization Bearer token with literal value
-        if location == "header" and key.lower() == "authorization":
+        # 2. Authorization header with literal credential (Bearer / Basic / Token / Digest / ApiKey)
+        if location in ("header", "arg_header") and key.lower() == "authorization":
             stripped = effective.strip()
-            if stripped.lower().startswith("bearer "):
-                token = stripped[7:].strip()
-                if len(token) >= 12 and not _is_env_reference(token) and not _is_placeholder(token):
+            auth_m = re.match(r"^(Bearer|Basic|Token|Digest|ApiKey)\s+([^\s]+)$", stripped, re.IGNORECASE)
+            if auth_m:
+                scheme, cred = auth_m.group(1), auth_m.group(2)
+                if len(cred) >= 6 and not _is_env_reference(cred) and not _is_placeholder(cred):
                     findings.append(
                         _make_finding(
                             "MA001",
-                            f"Hardcoded Bearer token in header `{key}` ({redact_secret(token)}).",
+                            f"Hardcoded {scheme} credential in {location} `{key}` ({redact_secret(stripped)}).",
                             source_file=server.source_file,
                             server_name=server.name,
-                            detail={"location": location, "key": key},
+                            detail={"location": location, "key": key, "scheme": scheme},
                         )
                     )
                     return
 
         # 3. Sensitive env/header/arg/query key holding a non-trivial literal string
-        is_sensitive_key = bool(SENSITIVE_KEY_RE.search(key)) or (
+        is_sensitive_key = is_sensitive_key_name(key) or (
             location == "url_query" and bool(SENSITIVE_QUERY_KEY_RE.fullmatch(key))
         )
         if is_sensitive_key and len(effective.strip()) >= 6:
@@ -522,7 +523,7 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
     for k, v in server.headers.items():
         _inspect("header", k, v)
 
-    # Inspect remote URL userinfo credentials (`user:pass@` or `token@`) and sensitive query parameters
+    # Inspect remote URL userinfo, path/fragment tokens, and sensitive query parameters
     if server.url:
         try:
             parsed = urlsplit(server.url)
@@ -549,10 +550,25 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                         detail={"location": "url", "key": "userinfo"},
                     )
                 )
+            for label, pattern in SECRET_VALUE_PATTERNS:
+                if label == "Credentialed URL":
+                    continue
+                m_path = pattern.search(f"{parsed.path}#{parsed.fragment}")
+                if m_path:
+                    findings.append(
+                        _make_finding(
+                            "MA001",
+                            f"{label} found in server URL path `{redact_url(server.url)}` ({redact_secret(m_path.group(0))}).",
+                            source_file=server.source_file,
+                            server_name=server.name,
+                            detail={"location": "url_path", "pattern": label},
+                        )
+                    )
+                    break
             for qk, qv in parse_qsl(parsed.query, keep_blank_values=True):
                 _inspect("url_query", qk, qv)
 
-    # Inspect CLI arguments (`--db-password val`, `--flag=val`, headers, standalone URLs/tokens)
+    # Inspect CLI arguments (`--dbPassword val`, `--openai-key val`, headers, JSON strings, URLs/tokens)
     idx = 0
     while idx < len(server.args):
         arg = server.args[idx]
@@ -560,13 +576,33 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
             _inspect("arg", arg.lstrip("-"), server.args[idx + 1])
             idx += 2
             continue
-        if "=" in arg:
-            k, v = arg.split("=", 1)
-            _inspect("arg", k.lstrip("-"), v)
+        eq_m = re.match(r"^(--?[A-Za-z0-9_.-]+|[A-Za-z_][A-Za-z0-9_.-]*)=(.*)$", arg)
+        if eq_m:
+            k, v = eq_m.group(1), eq_m.group(2)
+            k_clean = k.lstrip("-")
+            v_strip = v.strip()
+            if k_clean.lower() in ("h", "header") and ":" in v_strip and "://" not in v_strip:
+                hm = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", v_strip)
+                if hm and is_sensitive_key_name(hm.group(1)):
+                    _inspect("arg_header", hm.group(1), hm.group(2))
+                    idx += 1
+                    continue
+            if v_strip.startswith(("{", "[")) and '"' in v_strip and ":" in v_strip:
+                for jm in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:\s*"([^"]+)"', v_strip):
+                    _inspect("arg_json", jm.group(1), jm.group(2))
+            _inspect("arg", k_clean, v)
         else:
-            # Check header-style arguments like `-H "X-Api-Key: secret"`
+            # Check inline JSON object/array arguments like `'{"password":"secret"}'`
+            stripped_arg = arg.strip()
+            if stripped_arg.startswith(("{", "[")) and '"' in stripped_arg and ":" in stripped_arg:
+                for jm in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:\s*"([^"]+)"', stripped_arg):
+                    _inspect("arg_json", jm.group(1), jm.group(2))
+                idx += 1
+                continue
+
+            # Check header-style arguments like `-H "X-Api-Key: secret"` or `-H "Authorization: Basic ..."`
             hdr_match = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", arg) if "://" not in arg else None
-            if hdr_match and SENSITIVE_KEY_RE.search(hdr_match.group(1)):
+            if hdr_match and is_sensitive_key_name(hdr_match.group(1)):
                 _inspect("arg_header", hdr_match.group(1), hdr_match.group(2))
             else:
                 matched_pattern = False
@@ -584,23 +620,26 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                         )
                         matched_pattern = True
                         break
-                # Also catch `https://<token>@host` or `git+https://<token>@host` without `:password`
-                if not matched_pattern and "://" in arg and "@" in arg:
+                # Also catch `https://<token>@host` and sensitive query params in URL arguments
+                if "://" in arg:
                     url_part = arg[4:] if arg.lower().startswith("git+") else arg
                     try:
                         p_arg = urlsplit(url_part)
                     except Exception:
                         p_arg = None
-                    if p_arg and p_arg.username and p_arg.username.lower() != "git":
-                        findings.append(
-                            _make_finding(
-                                "MA001",
-                                f"Hardcoded credential in URL argument #{idx + 1} (`{redact_url(arg)}`).",
-                                source_file=server.source_file,
-                                server_name=server.name,
-                                detail={"location": "arg", "index": idx, "key": "userinfo"},
+                    if p_arg is not None:
+                        if not matched_pattern and p_arg.username and p_arg.username.lower() != "git":
+                            findings.append(
+                                _make_finding(
+                                    "MA001",
+                                    f"Hardcoded credential in URL argument #{idx + 1} (`{redact_url(arg)}`).",
+                                    source_file=server.source_file,
+                                    server_name=server.name,
+                                    detail={"location": "arg", "index": idx, "key": "userinfo"},
+                                )
                             )
-                        )
+                        for qk, qv in parse_qsl(p_arg.query, keep_blank_values=True):
+                            _inspect("url_query", qk, qv)
         idx += 1
 
     return findings
@@ -1047,7 +1086,7 @@ def _check_workspace_inline_credentials(server: ServerConfig) -> list[Finding]:
         if k.lower() in ("authorization", "x-api-key", "api-key") and v and not _is_env_reference(v) and not _is_placeholder(v):
             risky_keys.append(f"header:{k}")
     for k, v in server.env.items():
-        if SENSITIVE_KEY_RE.search(k) and v and not _is_env_reference(v) and not _is_placeholder(v):
+        if is_sensitive_key_name(k) and v and not _is_env_reference(v) and not _is_placeholder(v):
             risky_keys.append(f"env:{k}")
 
     if risky_keys:

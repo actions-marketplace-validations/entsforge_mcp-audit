@@ -22,7 +22,13 @@ from mcp_audit.models import (
     ToolInfo,
 )
 from mcp_audit.probe import probe_server
-from mcp_audit.redaction import redact_args, redact_secret, redact_url
+from mcp_audit.redaction import (
+    is_sensitive_key_name,
+    redact_args,
+    redact_secret,
+    redact_text,
+    redact_url,
+)
 from mcp_audit.rules import evaluate_probe_results, run_static_audit
 
 
@@ -626,3 +632,106 @@ def test_parallel_probe_jobs_preserves_results(tmp_path: Path, capsys) -> None:
     data = json.loads(capsys.readouterr().out)
     assert [p["server_name"] for p in data["probes"]] == ["s1", "s2", "s3"]
     assert all(p["ok"] for p in data["probes"])
+
+
+def test_v026_url_path_camelcase_key_basic_auth_json_and_token_file_exclusion(tmp_path: Path, capsys) -> None:
+    """Verify v0.2.6 fixes: URL path tokens, --openai-key, --dbPassword, Basic auth, JSON args & --token-file."""
+    secrets = [
+        "OpenAiKeySecretVal111",
+        "CamelDbPassSecret222",
+        "dXNlcjpzdXBlcnNlY3JldDMzMw==",
+        "JsonInlinePassSecret444",
+        "sk-proj-URLPATHTOKEN1234567890abcdef",
+        "sk-proj-ARGURLPATH1234567890abcdefgh",
+        "JsonFlagApiKeySecret555",
+    ]
+    cfg = tmp_path / ".mcp.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "openai-key-flag": {
+                        "command": "python",
+                        "args": ["--openai-key", secrets[0]],
+                    },
+                    "camel-flag": {
+                        "command": "python",
+                        "args": ["--dbPassword", secrets[1]],
+                    },
+                    "basic-auth-hdr": {
+                        "command": "python",
+                        "args": [
+                            "-H",
+                            f"Authorization: Basic {secrets[2]}",
+                            "-H",
+                            "Content-Type: application/json",
+                        ],
+                    },
+                    "json-arg": {
+                        "command": "python",
+                        "args": [
+                            json.dumps({"password": secrets[3], "host": "db.internal"}),
+                            f'--config={json.dumps({"apiKey": secrets[6]})}',
+                        ],
+                    },
+                    "url-path-token": {
+                        "url": f"https://api.example.com/mcp/{secrets[4]}",
+                    },
+                    "arg-url-path-token": {
+                        "command": "python",
+                        "args": [f"https://api.example.com/mcp/{secrets[5]}"],
+                    },
+                    "token-file-safe": {
+                        "command": "python",
+                        "args": ["--token-file", "/tmp/token.txt", "--password-path", "./secret.txt"],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Verify scan across all 4 formats: zero leakage + expected MA001 + no false positive on --token-file
+    for fmt in ("table", "json", "markdown", "sarif"):
+        assert main(["scan", str(cfg), "--no-user", "--no-config", "--format", fmt, "--fail-on", "none"]) == 0
+        out = capsys.readouterr().out
+        for secret in secrets:
+            assert secret not in out, f"LEAKED `{secret}` in scan --format {fmt}"
+        if fmt == "json":
+            data = json.loads(out)
+            ma001_srvs = {f["server_name"] for f in data["findings"] if f["rule_id"] == "MA001"}
+            assert {
+                "openai-key-flag",
+                "camel-flag",
+                "basic-auth-hdr",
+                "json-arg",
+                "url-path-token",
+                "arg-url-path-token",
+            } <= ma001_srvs
+            assert "token-file-safe" not in ma001_srvs
+
+    # 2. Verify discover redacts all secrets while preserving safe header & --token-file paths
+    assert main(["discover", str(cfg), "--no-user", "--no-color"]) == 0
+    disc_out = capsys.readouterr().out
+    for secret in secrets:
+        assert secret not in disc_out, f"LEAKED `{secret}` in discover"
+    assert "Content-Type: application/json" in disc_out
+    assert "--token-file /tmp/token.txt" in disc_out
+    assert "--password-path ./secret.txt" in disc_out
+
+    # 3. Verify probe --dry-run (table & json) never leaks any of the 7 secrets
+    for fmt in ("table", "json"):
+        assert main(["probe", str(cfg), "--no-user", "--no-config", "--dry-run", "--format", fmt]) == 0
+        dry_out = capsys.readouterr().out
+        for secret in secrets:
+            assert secret not in dry_out, f"LEAKED `{secret}` in probe --dry-run --format {fmt}"
+        assert "/tmp/token.txt" in dry_out
+
+    # 4. Verify identifier helper & prose non-corruption
+    assert is_sensitive_key_name("openai-key") is True
+    assert is_sensitive_key_name("dbPassword") is True
+    assert is_sensitive_key_name("token-file") is False
+    assert is_sensitive_key_name("password-path") is False
+    assert is_sensitive_key_name("sort_key") is False
+    assert redact_text("Basic auth and Token limit exceeded") == "Basic auth and Token limit exceeded"
+

@@ -101,7 +101,7 @@ Findings
 
 ![mcp-audit pipeline](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/pipeline-en.svg)
 
-`mcp-audit` never logs raw secrets—detected credentials are redacted (`ghp_***`, `****`) in all terminal, JSON, Markdown, and SARIF outputs.
+`mcp-audit` redacts known secret formats (`ghp_***`, `****`) across terminal, JSON, Markdown, SARIF, `discover`, and `--dry-run` outputs. Redaction is best-effort—review logs before sharing them publicly.
 
 ## Rules
 
@@ -180,7 +180,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.5
+    rev: v0.2.6
     hooks:
       - id: mcp-audit
 ```

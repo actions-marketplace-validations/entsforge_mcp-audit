@@ -5,6 +5,17 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-15
+
+### Security & Bug Fixes
+- **URL path & fragment token redaction/detection**: `redact_url()` and `MA001` now scrub and flag known provider tokens embedded in URL paths and fragments (e.g. `https://example.com/mcp/sk-proj-...`).
+- **CamelCase & `-key` flag detection (`--dbPassword`, `--openai-key`)**: Identifier word splitting detects camelCase, snake_case, and kebab-case credential flags while excluding path/metadata suffixes like `--token-file` and `--password-path` (fixes `--token-file /tmp/token.txt` false positive).
+- **Multi-scheme Authorization & default header masking**: Detect and redact `Basic`, `Token`, `Digest`, and `ApiKey` credentials in addition to `Bearer`, and mask non-allowlisted `-H`/`--header` values by default in `discover` and `probe --dry-run`.
+- **Inline JSON secret args**: Detect and redact secret fields inside JSON string arguments such as `'{"password":"..."}'`.
+
+### Docs
+- Clarified in `README.md` and `README.ko.md` that secret redaction covers known formats on a best-effort basis and logs should still be reviewed before sharing publicly.
+
 ## [0.2.5] - 2026-12-15
 
 ### Security & Bug Fixes
