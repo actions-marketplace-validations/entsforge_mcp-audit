@@ -1,13 +1,13 @@
 # Changelog
 
-[English](#032---2026-12-15) | [한국어](#한국어-변경-이력)
+[English](#040---2026-12-15) | [한국어](#한국어-변경-이력)
 
 All notable changes to `mcp-audit` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-15
 
 ### Added
 - **20-Server Node + Python Context-Token Benchmark (`docs/BENCHMARK.md`, `examples/benchmark_20.mcp.json`)**: Live-probed 10 popular `npx` servers (`desktop-commander`, `chrome-devtools`, `playwright`, `github`, `filesystem`, `repomix`, `everything`, `memory`, `context7`, `sequential-thinking`) alongside 10 `uvx` servers (277 tools total; 67,676 exact `o200k_base` tokens; 0/277 `MA101` FPs) with a refreshed chart (`docs/assets/benchmark-20-servers.png`) and updated `docs/assets/demo.gif`.
@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 한국어 변경 이력
 
-### [Unreleased]
+### [0.4.0] - 2026-12-15
 
 #### 추가
 - **20종 Node + Python 통합 토큰 벤치마크 (`docs/BENCHMARK.md`, `examples/benchmark_20.mcp.json`)**: 인기 `npx` 서버 10종(`desktop-commander`, `chrome-devtools`, `playwright`, `github`, `filesystem`, `repomix`, `everything`, `memory`, `context7`, `sequential-thinking`)과 `uvx` 서버 10종(총 277개 도구, `o200k_base` 67,676토큰, `MA101` 오탐 0/277)을 실측하고 새 차트(`docs/assets/benchmark-20-servers.png`)와 `docs/assets/demo.gif`를 반영했습니다.

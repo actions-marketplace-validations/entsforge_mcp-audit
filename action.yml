@@ -42,7 +42,7 @@ inputs:
   version:
     description: 'Pinned mcp-audit-kit version from PyPI.'
     required: false
-    default: '0.3.2'
+    default: '0.4.0'
   extra-args:
     description: 'Optional additional CLI flags (e.g. --sort tokens --timeout 20).'
     required: false
