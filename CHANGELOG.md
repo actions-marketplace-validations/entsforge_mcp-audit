@@ -1,11 +1,21 @@
 # Changelog
 
-[English](#040---2026-12-15) | [한국어](#한국어-변경-이력)
+[English](#050---2026-12-16) | [한국어](#한국어-변경-이력)
 
 All notable changes to `mcp-audit` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.5.0] - 2026-12-16
+
+### Added
+- **Pre-Install MCP Server X-Ray (`mcp-audit check`)**: Inspect any `npx`/`uvx` command or remote HTTP MCP URL *before* adding it to your client config—reports verdict (`PASS` / `CAUTION` / `HIGH RISK`), token footprint, tool capability breakdown, security findings, and a secret-redacted `mcpServers` JSON snippet (with version-pinning hints when the server reports a version).
+- **Tool Capability Classifier (`capabilities.py`)**: Classifies exposed tools into `shell_exec`, `destructive`, `file_write`, `network`, `read_only`, and `other` using official MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `openWorldHint`) first, transparent word-boundary heuristics second, and an annotation-spoofing guard for shell execution tools.
+
+### Improved
+- **Modern Zero-Dependency Terminal UI**: Upgraded `scan`, `probe`, `check`, `discover`, and `rules` terminal output with rounded Unicode summary cards (`╭─ ... ─╯`), 2-tone block progress bars (`█░`), tree-style findings, and colored severity badges—while automatically detecting terminal encoding (`supports_unicode()`) and falling back cleanly to pure ASCII on legacy shells.
+- **Refreshed Demo & Positioning**: Updated `docs/assets/demo.gif` (3 scenes: X-Ray `check`, token profiler `probe`, safe `fix`/`disable`), README differentiators, and streamlined CI macOS matrix to eliminate runner queue timeouts.
 
 ## [0.4.0] - 2026-12-15
 
@@ -48,6 +58,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## 한국어 변경 이력
+
+### [0.5.0] - 2026-12-16
+
+#### 추가
+- **설치 전 MCP 서버 X-Ray (`mcp-audit check`)**: 새 `npx`/`uvx` 명령어나 원격 HTTP MCP URL을 설정 파일에 추가하기 *전에* 사전 검진합니다. 한 줄 판정(`PASS`/`CAUTION`/`HIGH RISK`), 토큰 비용, 도구 권한 분포, 보안 경고, 시크릿 마스킹된 안전 `mcpServers` JSON 스니펫(버전 핀 고정 힌트 포함)을 출력합니다.
+- **도구 권한/위험도 분류기 (`capabilities.py`)**: MCP 공식 `ToolAnnotations`(`readOnlyHint`, `destructiveHint`, `openWorldHint`)를 최우선으로 읽고, 단어 경계 휴리스틱과 `readOnlyHint` 스푸핑 방어를 결합해 `shell_exec`, `destructive`, `file_write`, `network`, `read_only`, `other`로 투명하게 분류합니다.
+
+#### 개선
+- **제로-의존성 모던 터미널 UI**: `scan`, `probe`, `check`, `discover`, `rules` 출력에 둥근 요약 카드(`╭─ ... ─╯`), 2톤 블록 게이지(`█░`), 트리형 Finding, 컬러 배지를 적용하고, `supports_unicode()` 자동 감지로 비-UTF8 구형 터미널에서는 순수 ASCII로 안전하게 폴백합니다.
+- **데모 GIF 및 CI 개선**: 새 UI와 `check` 흐름이 담긴 3장면 `docs/assets/demo.gif`, README 핵심 차별점 정리, macOS CI 매트릭스 경량화를 반영했습니다.
 
 ### [0.4.0] - 2026-12-15
 

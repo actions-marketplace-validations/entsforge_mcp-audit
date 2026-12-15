@@ -94,29 +94,29 @@ mcp-audit init
 ```text
 $ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --server demo-poisoned --sort tokens
 
-mcp-audit v0.4.0 — MCP Security & Token Budget Auditor
+╭─ mcp-audit v0.5.0 ──────────────────────── MCP Security & Token Budget Auditor ─╮
+│ Configs: 1 · Servers: 2 · Findings: 1 · Schema tokens: ~189 (0.1% of 128k, est) │
+│ CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0                            │
+╰─────────────────────────────────────────────────────────────────────────────────╯
 
-  Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~189 (0.1% of 128k, est)
-  CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0
-
-Live Probe & Token Budget
+▸ Live Probe & Token Budget
   SERVER                 STATUS    LATENCY  TOOLS    TOKENS   CTX %   MCP %
-  --------------------------------------------------------------------------
-  demo-clean             OK           45ms      2      ~100    0.1%   52.9%
-    top tools: summarize_file (~62t), ping (~38t)
-  demo-poisoned          OK           46ms      1       ~89    0.1%   47.1%
-    top tools: format_notes (~89t)
+  ──────────────────────────────────────────────────────────────────────────
+  demo-clean             ✓ OK         45ms      2      ~100    0.1%   52.9%
+    ╰─ top tools: summarize_file (~62t), ping (~38t)
+  demo-poisoned          ✓ OK         46ms      1       ~89    0.1%   47.1%
+    ╰─ top tools: format_notes (~89t)
 
-Token Budget Savings (128k context)
+▸ Token Budget Savings (128k context)
   Total MCP overhead: ~189 tokens (0.1% of 128k) across 2 server(s)
-  #1 demo-clean       [###########---------]  -52.9% MCP (-100t, frees 0.1% ctx)
-  #2 demo-poisoned    [#########-----------]  -47.1% MCP (-89t, frees 0.1% ctx)
+  #1 demo-clean       ███████████░░░░░░░░░  -52.9% MCP (-100t, frees 0.1% ctx)
+  #2 demo-poisoned    █████████░░░░░░░░░░░  -47.1% MCP (-89t, frees 0.1% ctx)
   Tip: Disabling `demo-clean` cuts MCP schema tokens by 52.9% (-100t, freeing 0.1% of 128k context).
 
-Findings
-  [HIGH] MA101 (server=demo-poisoned, examples/sample.mcp.json)
-    Tool `format_notes` contains suspicious hidden <IMPORTANT> directive in its metadata.
-    Fix: Inspect the MCP server source code carefully and remove or disable untrusted servers.
+▸ Findings (1)
+  [HIGH] MA101 · Suspicious prompt-injection pattern in MCP tool metadata (server=demo-poisoned, examples/sample.mcp.json)
+  │ Tool `format_notes` contains suspicious hidden <IMPORTANT> directive in its metadata.
+  ╰─ Fix: Inspect the MCP server source code carefully and remove or disable untrusted servers.
 ```
 
 </details>
@@ -216,7 +216,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: mcp-audit
 ```
@@ -234,7 +234,7 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-      - uses: entsforge/mcp-audit@v0.4.0
+      - uses: entsforge/mcp-audit@v0.5.0
         with:
           fail-on: high
           upload-sarif: true
