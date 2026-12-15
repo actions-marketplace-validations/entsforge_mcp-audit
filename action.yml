@@ -1,0 +1,118 @@
+name: 'MCP Audit'
+description: 'Zero-dependency security linter, config auditor, and context-token budget profiler for MCP servers.'
+author: 'entsforge'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  path:
+    description: 'Config file or workspace directory to audit.'
+    required: false
+    default: '.'
+  command:
+    description: 'Subcommand to run: scan (static, safe) or probe (live JSON-RPC).'
+    required: false
+    default: 'scan'
+  fail-on:
+    description: 'Minimum severity that fails the step (critical, high, medium, low, info, none).'
+    required: false
+    default: 'high'
+  format:
+    description: 'Output format: table, json, markdown, or sarif.'
+    required: false
+    default: 'table'
+  output:
+    description: 'Optional file path to write the report (auto-set to mcp-audit.sarif when upload-sarif is true).'
+    required: false
+    default: ''
+  no-config:
+    description: 'Ignore repository .mcp-audit.toml policy files for hardened CI checks (true/false).'
+    required: false
+    default: 'true'
+  upload-sarif:
+    description: 'Automatically upload SARIF output to GitHub Code Scanning (requires security-events: write).'
+    required: false
+    default: 'false'
+  version:
+    description: 'Pinned mcp-audit-kit version from PyPI.'
+    required: false
+    default: '0.3.0'
+  extra-args:
+    description: 'Optional additional CLI flags (e.g. --sort tokens --timeout 20).'
+    required: false
+    default: ''
+
+outputs:
+  exit-code:
+    description: 'Exit code returned by mcp-audit (0 = clean, 1 = findings >= fail-on, 2 = error).'
+    value: ${{ steps.audit.outputs.exit-code }}
+  report-file:
+    description: 'Path to the generated report file, if output or upload-sarif was enabled.'
+    value: ${{ steps.audit.outputs.report-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v5
+
+    - name: Run mcp-audit
+      id: audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_NO_CONFIG: ${{ inputs.no-config }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        set -euo pipefail
+
+        if [[ "$INPUT_COMMAND" != "scan" && "$INPUT_COMMAND" != "probe" ]]; then
+          echo "::error::Unsupported command '$INPUT_COMMAND'. Expected 'scan' or 'probe'."
+          exit 2
+        fi
+
+        FMT="$INPUT_FORMAT"
+        OUT_FILE="$INPUT_OUTPUT"
+        if [[ "$INPUT_UPLOAD_SARIF" == "true" ]]; then
+          FMT="sarif"
+          if [[ -z "$OUT_FILE" ]]; then
+            OUT_FILE="mcp-audit.sarif"
+          fi
+        fi
+
+        ARGS=("$INPUT_COMMAND" "$INPUT_PATH" "--no-user" "--format" "$FMT" "--fail-on" "$INPUT_FAIL_ON")
+        if [[ "$INPUT_NO_CONFIG" == "true" ]]; then
+          ARGS+=("--no-config")
+        fi
+        if [[ -n "$OUT_FILE" ]]; then
+          ARGS+=("--output" "$OUT_FILE")
+        fi
+        if [[ -n "$INPUT_EXTRA_ARGS" ]]; then
+          # Split extra-args safely on whitespace without eval
+          read -r -a EXTRA_ARR <<< "$INPUT_EXTRA_ARGS"
+          ARGS+=("${EXTRA_ARR[@]}")
+        fi
+
+        PKG_SPEC="mcp-audit-kit==${INPUT_VERSION}"
+        set +e
+        uvx "$PKG_SPEC" "${ARGS[@]}"
+        CODE=$?
+        set -e
+
+        echo "exit-code=${CODE}" >> "$GITHUB_OUTPUT"
+        echo "report-file=${OUT_FILE}" >> "$GITHUB_OUTPUT"
+        exit "$CODE"
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: always() && inputs.upload-sarif == 'true' && steps.audit.outputs.report-file != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.audit.outputs.report-file }}

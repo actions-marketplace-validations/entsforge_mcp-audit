@@ -5,6 +5,15 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Reusable GitHub Action (`action.yml`)**: Drop-in CI step (`uses: entsforge/mcp-audit@v0.3.0`) with pinned PyPI version, `--no-config` enabled by default, shell-injection-safe `env:` input handling, and one-line `upload-sarif: true` integration for GitHub Code Scanning.
+- **10-server real-world Context-Token Benchmark (`docs/BENCHMARK.md`)**: Live-measured schema token footprints across 10 popular MCP servers (114 tools, ~41.4k total tokens / 32.3% of 128k context, 0 `MA101` false positives) with a reproducible config.
+
+### Fixed
+- **Consistent 1-decimal rounding in Token Budget Savings**: Eliminated a minor double-rounding discrepancy (`15.1%` vs `15.2%`) between the live probe table and the savings summary block.
+
 ## [0.2.7] - 2026-12-15
 
 ### Added

@@ -172,9 +172,10 @@ def format_table(
         if ranked_servers:
             ctx_label = f"{context_window // 1000}k" if context_window >= 1000 else str(context_window)
             lines.append(_style(f"Token Budget Savings ({ctx_label} context)", _ANSI_BOLD, color))
+            total_ctx_pct = context_window_percent(profile["total_schema_tokens"], context_window)
             lines.append(
                 f"  Total MCP overhead: ~{profile['total_schema_tokens']:,} tokens "
-                f"({profile['total_context_pct']:.1f}% of {ctx_label}) "
+                f"({total_ctx_pct:.1f}% of {ctx_label}) "
                 f"across {profile['probed_ok_servers']} server(s)"
             )
             for idx, entry in enumerate(ranked_servers[:5], start=1):
@@ -184,17 +185,19 @@ def format_table(
                     sname = sname[:13] + "..."
                 sav = entry["savings_if_disabled"]
                 red_str = f"-{sav['mcp_overhead_reduction_pct']:.1f}%"
+                freed_ctx = context_window_percent(sav["tokens"], context_window)
                 lines.append(
                     f"  #{idx} {sname:<16} {bar} "
                     f"{red_str:>7} MCP "
-                    f"(-{sav['tokens']:,}t, frees {sav['context_window_freed_pct']:.1f}% ctx)"
+                    f"(-{sav['tokens']:,}t, frees {freed_ctx:.1f}% ctx)"
                 )
             top = ranked_servers[0]
             top_sav = top["savings_if_disabled"]
+            top_freed_ctx = context_window_percent(top_sav["tokens"], context_window)
             tip = (
                 f"  Tip: Disabling `{top['server_name']}` cuts MCP schema tokens by "
                 f"{top_sav['mcp_overhead_reduction_pct']:.1f}% "
-                f"(-{top_sav['tokens']:,}t, freeing {top_sav['context_window_freed_pct']:.1f}% of {ctx_label} context)."
+                f"(-{top_sav['tokens']:,}t, freeing {top_freed_ctx:.1f}% of {ctx_label} context)."
             )
             lines.append(_style(tip, _ANSI_CYAN, color))
             lines.append("")
@@ -294,10 +297,11 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
             lines.extend(["### Token Budget Savings", ""])
             for entry in ranked_servers[:5]:
                 sav = entry["savings_if_disabled"]
+                freed_ctx = context_window_percent(sav["tokens"], context_window)
                 lines.append(
                     f"- Disable `{entry['server_name']}` -> saves **~{sav['tokens']:,} tokens** "
                     f"(**-{sav['mcp_overhead_reduction_pct']:.1f}%** of MCP overhead, "
-                    f"frees **{sav['context_window_freed_pct']:.1f}%** of {ctx_label} context)"
+                    f"frees **{freed_ctx:.1f}%** of {ctx_label} context)"
                 )
             lines.append("")
 

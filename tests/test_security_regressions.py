@@ -8,6 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from mcp_audit import __version__
 from mcp_audit.baseline import build_baseline, compare_baseline
 from mcp_audit.cli import main
 from mcp_audit.discovery import strip_jsonc
@@ -841,4 +842,34 @@ def test_v027_uvx_value_flags_stderr_traceback_and_token_savings_output(tmp_path
     assert json_out["token_profile"]["total_schema_tokens"] == 5000
     assert json_out["token_profile"]["servers"][0]["server_name"] == "aws-docs"
     assert json_out["token_profile"]["servers"][0]["savings_if_disabled"]["mcp_overhead_reduction_pct"] == 80.0
+
+
+def test_v030_rounding_consistency_and_action_yml_hygiene() -> None:
+    """Verify consistent 1-decimal ctx% rounding and shell-safe reusable action.yml."""
+    report = AuditReport(
+        configs=[ConfigFile(path=Path(".mcp.json"), client="claude-code", scope="workspace")],
+        probes=[
+            ProbeResult(
+                server_name="excel",
+                source_file=Path(".mcp.json"),
+                transport="stdio",
+                ok=True,
+                latency_ms=1500.0,
+                tools=[ToolInfo(name="create_chart", description="Chart", estimated_tokens=19_388)],
+                total_schema_tokens=19_388,
+            )
+        ],
+    )
+    out = format_table(report, color=False, context_window=128_000)
+    assert "15.1%" in out
+    assert "15.2%" not in out
+
+    action_file = Path(__file__).resolve().parent.parent / "action.yml"
+    text = action_file.read_text(encoding="utf-8")
+    assert "branding:" in text
+    assert f"default: '{__version__}'" in text
+    # Ensure no untrusted ${{ inputs.* }} interpolation inside the bash `run:` block
+    run_block = text.split("run: |", 1)[1].split("\n    - name:", 1)[0]
+    assert "${{ inputs." not in run_block
+
 

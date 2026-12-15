@@ -103,6 +103,22 @@ Findings
 
 `mcp-audit` redacts known secret formats (`ghp_***`, `****`) across terminal, JSON, Markdown, SARIF, `discover`, and `--dry-run` outputs. Redaction is best-effort—review logs before sharing them publicly.
 
+## Real-World Token Benchmark
+
+We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe --sort tokens`:
+
+| Server | Tools | Est. Tokens | 128k Ctx % | Heaviest Tool |
+| --- | ---: | ---: | ---: | --- |
+| `excel-mcp-server` | 46 | ~19,388 | 15.1% | `create_chart` (~2,648t) |
+| `arxiv-mcp-server` | 19 | ~5,208 | 4.1% | `search_papers` (~642t) |
+| `awslabs.aws-documentation-mcp-server` | 5 | ~4,659 | 3.6% | `search_documentation` (~1,258t) |
+| `awslabs.terraform-mcp-server` | 7 | ~4,647 | 3.6% | `ExecuteTerragruntCommand` (~876t) |
+| `wikipedia-mcp` | 22 | ~2,655 | 2.1% | `wikipedia_summarize_article_for_query` (~160t) |
+| *+ 5 lighter servers (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~4,839 | 3.8% | `markitdown` (~103t total) |
+| **Total (10 servers)** | **114** | **~41,396** | **32.3%** | **0 `MA101` false positives** |
+
+See the full 10-server table, methodology, and reproducible config in [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
+
 ## Rules
 
 ### Static checks (`scan`)
@@ -181,12 +197,12 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.7
+    rev: v0.3.0
     hooks:
       - id: mcp-audit
 ```
 
-**GitHub Actions (SARIF Code Scanning):**
+**GitHub Actions (reusable action with SARIF Code Scanning):**
 
 ```yaml
 name: MCP Audit
@@ -199,12 +215,10 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uvx mcp-audit-kit scan . --no-user --no-config --format sarif --output mcp-audit.sarif --fail-on high
-      - uses: github/codeql-action/upload-sarif@v3
-        if: always()
+      - uses: entsforge/mcp-audit@v0.3.0
         with:
-          sarif_file: mcp-audit.sarif
+          fail-on: high
+          upload-sarif: true
 ```
 
 ## Development

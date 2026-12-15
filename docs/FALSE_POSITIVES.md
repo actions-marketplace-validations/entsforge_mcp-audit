@@ -2,16 +2,22 @@
 
 Security linters get turned off the moment they produce noisy false alerts. This document tracks real official MCP servers tested with `mcp-audit`, every false positive discovered and fixed, and intentional heuristic boundaries.
 
-## Real Official MCP Servers Tested (`v0.2.7`)
+## Real Official & Popular MCP Servers Tested (`v0.3.0`)
 
-Tested live on Windows via `uvx` against trusted upstream packages:
+Tested live on Windows via `uvx` against trusted upstream packages (**10 working servers, 114 real tools, 0 `MA101` false positives** — see full numbers in [docs/BENCHMARK.md](BENCHMARK.md)):
 
 | Server Package | Publisher | Tools | Est. Tokens | Static (`scan`) | Live (`probe`) | Notes |
 | --- | --- | ---: | ---: | --- | --- | --- |
+| `excel-mcp-server==2.5.4` | `haris-musa/excel-mcp-server` | 46 | ~19,388 | 0 findings | `MA102` + `MA103` (expected), 0 `MA101` FP | 46.8% of 10-server MCP overhead |
+| `arxiv-mcp-server==0.8.2` | `blazickjp/arxiv-mcp-server` | 19 | ~5,208 | 0 findings | `MA102` (expected), 0 `MA101` FP | Clean handshake |
+| `awslabs.aws-documentation-mcp-server==1.2.8` | `awslabs/mcp` | 5 | ~4,659 | 0 findings | `MA102` (expected), 0 `MA101` FP | ~932 tokens/tool |
+| `awslabs.terraform-mcp-server==1.0.18` | `awslabs/mcp` | 7 | ~4,647 | 0 findings | `MA102` (expected), 0 `MA101` FP | Needs `--with "mcp<2"` on `mcp` 2.x |
+| `wikipedia-mcp==2.0.1` | `rudra-ravi/wikipedia-mcp` | 22 | ~2,655 | 0 findings | 0 false positives | Clean handshake |
+| `awslabs.cdk-mcp-server==1.0.15` | `awslabs/mcp` | 7 | ~2,298 | 0 findings | 0 false positives | Needs `--with "mcp<2"` on `mcp` 2.x |
+| `duckduckgo-mcp-server==0.7.0` | `nickclyde/duckduckgo-mcp-server` | 3 | ~1,281 | 0 findings | 0 false positives | Clean handshake |
 | `mcp-server-time==2026.12.5` | `modelcontextprotocol/servers` | 3 | ~717 | 0 findings | 0 false positives | Clean handshake (~1.1s warm) |
 | `mcp-server-fetch==2026.12.11` | `modelcontextprotocol/servers` | 1 | ~440 | 0 findings | 0 false positives | Clean handshake (~1.4s warm) |
-| `markitdown-mcp==0.0.1a9` | `microsoft/markitdown` | 1 | ~103 | 0 findings (fixed in v0.2.7) | 0 false positives | Required `--prerelease allow`; caught & fixed `MA002` flag parsing bug |
-| `awslabs.aws-documentation-mcp-server==1.2.8` | `awslabs/mcp` | 5 | ~4,659 | 0 findings | `MA102` (expected: >3,000t), 0 `MA101` false positives | Accounts for 78.7% of 4-server MCP token overhead |
+| `markitdown-mcp==0.0.1a9` | `microsoft/markitdown` | 1 | ~103 | 0 findings (fixed in v0.2.7) | 0 false positives | Caught & fixed `MA002` `--prerelease allow` bug |
 | `mcp-server-git==2026.12.11` | `modelcontextprotocol/servers` | — | — | 0 findings | `MA105` (expected when `git` binary is absent) | Caught & fixed stderr truncation/race in `probe.py` |
 
 ## False Positives Fixed

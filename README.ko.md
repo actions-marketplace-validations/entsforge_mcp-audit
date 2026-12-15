@@ -103,6 +103,22 @@ Findings
 
 `mcp-audit`은 알려진 시크릿 형식(`ghp_***`, `****`)을 터미널, JSON, Markdown, SARIF, `discover`, `--dry-run` 출력에서 자동 마스킹합니다. 모든 비표준 형식을 100% 보장할 수는 없으므로 로그를 외부에 공유하기 전 한 번 더 확인하세요.
 
+## 실측 토큰 벤치마크 (공식/인기 MCP 서버 10종)
+
+실제 PyPI MCP 서버 **10종(총 114개 도구)**을 `mcp-audit probe --sort tokens`로 라이브 프로빙한 결과입니다:
+
+| 서버 | 도구 수 | 추정 토큰 | 128k 컨텍스트 % | 가장 무거운 도구 |
+| --- | ---: | ---: | ---: | --- |
+| `excel-mcp-server` | 46 | ~19,388 | 15.1% | `create_chart` (~2,648t) |
+| `arxiv-mcp-server` | 19 | ~5,208 | 4.1% | `search_papers` (~642t) |
+| `awslabs.aws-documentation-mcp-server` | 5 | ~4,659 | 3.6% | `search_documentation` (~1,258t) |
+| `awslabs.terraform-mcp-server` | 7 | ~4,647 | 3.6% | `ExecuteTerragruntCommand` (~876t) |
+| `wikipedia-mcp` | 22 | ~2,655 | 2.1% | `wikipedia_summarize_article_for_query` (~160t) |
+| *그 외 5종 (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~4,839 | 3.8% | `markitdown` (전체 ~103t) |
+| **합계 (10개 서버)** | **114** | **~41,396** | **32.3%** | **`MA101` 오탐 0건** |
+
+전체 10개 서버 비교표, 측정 방식, 재현용 설정 파일은 [docs/BENCHMARK.md](docs/BENCHMARK.md)에서 확인할 수 있습니다.
+
 ## 검사 규칙
 
 ### 정적 검사 (`scan`)
@@ -181,12 +197,12 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.7
+    rev: v0.3.0
     hooks:
       - id: mcp-audit
 ```
 
-**GitHub Actions (SARIF Code Scanning):**
+**GitHub Actions (재사용 Action + SARIF Code Scanning):**
 
 ```yaml
 name: MCP Audit
@@ -199,12 +215,10 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uvx mcp-audit-kit scan . --no-user --no-config --format sarif --output mcp-audit.sarif --fail-on high
-      - uses: github/codeql-action/upload-sarif@v3
-        if: always()
+      - uses: entsforge/mcp-audit@v0.3.0
         with:
-          sarif_file: mcp-audit.sarif
+          fail-on: high
+          upload-sarif: true
 ```
 
 ## 로컬 개발
