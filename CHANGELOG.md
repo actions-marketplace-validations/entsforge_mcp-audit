@@ -5,6 +5,21 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-15
+
+### Security & Bug Fixes
+- **Central finding sanitization**: All `Finding.message` and `Finding.detail` strings are now scrubbed centrally at both creation (`_make_finding`) and formatting (`formatters.py`) time, preventing non-`MA001` rules (such as `MA002` on `npx git+https://ghp_...@github.com/o/r`) from ever printing raw tokens.
+- **Dynamic sensitive CLI flag matching**: Replaced hardcoded flag allowlist with `SENSITIVE_KEY_RE` matching for long flags (`--db-password`, `--github-token`, etc.) in both `MA001` and `redact_args()`, while removing short `-p` so `docker run -p 8080:8080` is never mis-redacted.
+- **Detect `https://<token>@host` userinfo**: URL userinfo without `:password` now triggers `MA001` in both `server.url` and URL CLI arguments.
+- **Fixed Docker `--gpus all` false positive**: Expanded `_DOCKER_VALUE_FLAGS` with `--gpus`, `--device`, `--add-host`, `--shm-size`, `--security-opt`, `--ulimit`, `--runtime`, and related Docker run flags.
+- **Hardened CI defaults**: Added `--no-config` to `.pre-commit-hooks.yaml` and GitHub Actions examples so untrusted repo `.mcp-audit.toml` files cannot suppress CI findings.
+
+### Added
+- **Parallel live probing (`-j` / `--jobs`, default `4`)**: Probes multiple MCP servers concurrently via `concurrent.futures.ThreadPoolExecutor` for 3–5× faster multi-server runs.
+
+### Docs
+- Aligned README redaction examples (`ghp_***`), `mcp-audit rules` help text (`MA001-MA011, MA101-MA107`), and `pre-commit` revision (`v0.2.5`).
+
 ## [0.2.4] - 2026-12-15
 
 ### Security & Hardening

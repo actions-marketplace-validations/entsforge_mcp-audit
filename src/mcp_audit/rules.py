@@ -17,11 +17,13 @@ from urllib.parse import parse_qsl, urlparse, urlsplit
 from mcp_audit.models import ConfigFile, Finding, ProbeResult, RuleSpec, ServerConfig, Severity
 from mcp_audit.redaction import (
     SECRET_VALUE_PATTERNS,
-    SENSITIVE_FLAG_NAMES,
     SENSITIVE_KEY_RE,
     SENSITIVE_QUERY_KEY_RE,
+    is_sensitive_flag,
     redact_secret,
+    redact_text,
     redact_url,
+    redact_value,
 )
 
 # ---------------------------------------------------------------------------
@@ -440,11 +442,11 @@ def _make_finding(
         rule_id=rule_id,
         severity=severity or spec.default_severity,
         title=spec.title,
-        message=message,
+        message=redact_text(message),
         remediation=spec.remediation,
         source_file=source_file,
         server_name=server_name,
-        detail=detail or {},
+        detail=redact_value(detail or {}),
     )
 
 
@@ -520,7 +522,7 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
     for k, v in server.headers.items():
         _inspect("header", k, v)
 
-    # Inspect remote URL userinfo credentials and sensitive query parameters
+    # Inspect remote URL userinfo credentials (`user:pass@` or `token@`) and sensitive query parameters
     if server.url:
         try:
             parsed = urlsplit(server.url)
@@ -537,15 +539,24 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                         detail={"location": "url", "key": "userinfo"},
                     )
                 )
+            elif parsed.username and parsed.username.lower() != "git":
+                findings.append(
+                    _make_finding(
+                        "MA001",
+                        f"Hardcoded credential in server URL userinfo `{redact_url(server.url)}`.",
+                        source_file=server.source_file,
+                        server_name=server.name,
+                        detail={"location": "url", "key": "userinfo"},
+                    )
+                )
             for qk, qv in parse_qsl(parsed.query, keep_blank_values=True):
                 _inspect("url_query", qk, qv)
 
-    # Inspect CLI arguments (both `--flag=val`, `--password val`, and standalone tokens/URLs)
+    # Inspect CLI arguments (`--db-password val`, `--flag=val`, headers, standalone URLs/tokens)
     idx = 0
     while idx < len(server.args):
         arg = server.args[idx]
-        low = arg.lower()
-        if low in SENSITIVE_FLAG_NAMES and idx + 1 < len(server.args):
+        if is_sensitive_flag(arg) and idx + 1 < len(server.args):
             _inspect("arg", arg.lstrip("-"), server.args[idx + 1])
             idx += 2
             continue
@@ -558,6 +569,7 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
             if hdr_match and SENSITIVE_KEY_RE.search(hdr_match.group(1)):
                 _inspect("arg_header", hdr_match.group(1), hdr_match.group(2))
             else:
+                matched_pattern = False
                 for label, pattern in SECRET_VALUE_PATTERNS:
                     m = pattern.search(arg)
                     if m:
@@ -570,7 +582,25 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                                 detail={"location": "arg", "index": idx, "pattern": label},
                             )
                         )
+                        matched_pattern = True
                         break
+                # Also catch `https://<token>@host` or `git+https://<token>@host` without `:password`
+                if not matched_pattern and "://" in arg and "@" in arg:
+                    url_part = arg[4:] if arg.lower().startswith("git+") else arg
+                    try:
+                        p_arg = urlsplit(url_part)
+                    except Exception:
+                        p_arg = None
+                    if p_arg and p_arg.username and p_arg.username.lower() != "git":
+                        findings.append(
+                            _make_finding(
+                                "MA001",
+                                f"Hardcoded credential in URL argument #{idx + 1} (`{redact_url(arg)}`).",
+                                source_file=server.source_file,
+                                server_name=server.name,
+                                detail={"location": "arg", "index": idx, "key": "userinfo"},
+                            )
+                        )
         idx += 1
 
     return findings
@@ -824,9 +854,16 @@ def _is_sensitive_mount_source(source: str) -> bool:
 
 _DOCKER_VALUE_FLAGS = {
     "-v", "--volume", "--mount", "-e", "--env", "--env-file", "-p", "--publish",
-    "--name", "--network", "--net", "--pid", "--ipc", "--user", "-u", "-w",
-    "--workdir", "--entrypoint", "--cap-add", "--cap-drop", "--platform",
-    "--label", "-l", "--pull", "--restart", "--memory", "-m", "--cpus",
+    "--name", "--network", "--net", "--pid", "--ipc", "--uts", "--userns", "--cgroupns",
+    "--user", "-u", "-w", "--workdir", "--entrypoint", "--cap-add", "--cap-drop",
+    "--platform", "--label", "-l", "--pull", "--restart", "--memory", "-m",
+    "--memory-swap", "--cpus", "--cpuset-cpus", "--gpus", "--device", "--add-host",
+    "--dns", "--dns-search", "--hostname", "-h", "--ulimit", "--shm-size",
+    "--security-opt", "--log-driver", "--log-opt", "--tmpfs", "--stop-signal",
+    "--stop-timeout", "--health-cmd", "--health-interval", "--health-retries",
+    "--health-timeout", "--runtime", "--cidfile", "--volumes-from", "--link",
+    "--expose", "--ip", "--ip6", "--mac-address", "--group-add", "--sysctl",
+    "--oom-score-adj",
 }
 
 

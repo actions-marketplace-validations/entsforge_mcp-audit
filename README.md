@@ -76,7 +76,7 @@ mcp-audit init
 ```text
 $ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --server demo-poisoned --sort tokens
 
-mcp-audit v0.2.3 — MCP Security & Token Budget Auditor
+mcp-audit v0.2.5 — MCP Security & Token Budget Auditor
 
   Configs: 1  |  Servers: 2  |  Findings: 1  |  Schema tokens: ~249 (0.2% of 128k)
   CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0
@@ -101,7 +101,7 @@ Findings
 
 ![mcp-audit pipeline](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/pipeline-en.svg)
 
-`mcp-audit` never logs raw secrets—detected credentials are redacted (`ghp_...9a4f`) in all terminal, JSON, Markdown, and SARIF outputs.
+`mcp-audit` never logs raw secrets—detected credentials are redacted (`ghp_***`, `****`) in all terminal, JSON, Markdown, and SARIF outputs.
 
 ## Rules
 
@@ -180,7 +180,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.2.4
+    rev: v0.2.5
     hooks:
       - id: mcp-audit
 ```
@@ -199,7 +199,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uvx mcp-audit-kit scan . --no-user --format sarif --output mcp-audit.sarif --fail-on high
+      - run: uvx mcp-audit-kit scan . --no-user --no-config --format sarif --output mcp-audit.sarif --fail-on high
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:

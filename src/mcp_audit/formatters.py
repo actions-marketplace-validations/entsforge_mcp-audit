@@ -10,9 +10,24 @@ from pathlib import Path
 from typing import Any
 
 from mcp_audit import __version__
-from mcp_audit.models import AuditReport, ConfigFile, Severity
+from mcp_audit.models import AuditReport, ConfigFile, Finding, Severity
+from mcp_audit.redaction import redact_text, redact_value
 from mcp_audit.rules import RULES_REGISTRY
 from mcp_audit.tokens import context_window_percent
+
+
+def _safe_finding(finding: Finding) -> Finding:
+    """Defense-in-depth choke point ensuring no finding ever renders raw secrets."""
+    return Finding(
+        rule_id=finding.rule_id,
+        severity=finding.severity,
+        title=finding.title,
+        message=redact_text(finding.message),
+        remediation=finding.remediation,
+        source_file=finding.source_file,
+        server_name=finding.server_name,
+        detail=redact_value(finding.detail),
+    )
 
 _ANSI_RESET = "\033[0m"
 _ANSI_BOLD = "\033[1m"
@@ -152,7 +167,8 @@ def format_table(
         return "\n".join(lines)
 
     lines.append(_style("Findings", _ANSI_BOLD, color))
-    for f in report.findings:
+    for raw_f in report.findings:
+        f = _safe_finding(raw_f)
         badge = _severity_badge(f.severity, color)
         loc_parts = []
         if f.server_name:
@@ -169,10 +185,12 @@ def format_table(
 
 def format_json(report: AuditReport) -> str:
     """Render report as formatted JSON."""
+    data = report.to_dict()
+    data["findings"] = [_safe_finding(f).to_dict() for f in report.findings]
     payload = {
         "tool": "mcp-audit",
         "version": __version__,
-        **report.to_dict(),
+        **data,
     }
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
@@ -238,7 +256,8 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
             "| --- | --- | --- | --- | --- |",
         ]
     )
-    for f in report.findings:
+    for raw_f in report.findings:
+        f = _safe_finding(raw_f)
         msg = f.message.replace("|", "\\|")
         srv = f"`{f.server_name}`" if f.server_name else "-"
         loc = f"`{_short_path(f.source_file)}`" if f.source_file else "-"
@@ -308,7 +327,8 @@ def format_sarif(report: AuditReport) -> str:
 
     file_cache: dict[Path, list[str]] = {}
     results: list[dict[str, Any]] = []
-    for f in report.findings:
+    for raw_f in report.findings:
+        f = _safe_finding(raw_f)
         uri = _short_path(f.source_file).replace("\\", "/") if f.source_file else "mcp-config"
         start_line = _find_server_line(f.source_file, f.server_name, file_cache)
         result: dict[str, Any] = {

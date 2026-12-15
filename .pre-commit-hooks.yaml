@@ -1,7 +1,7 @@
 - id: mcp-audit
   name: Audit MCP configuration files
   description: Check MCP configs for hardcoded secrets, unpinned packages, and security issues
-  entry: mcp-audit scan --no-user --fail-on high
+  entry: mcp-audit scan --no-user --no-config --fail-on high
   language: python
   files: (^|/)(\.mcp\.json|mcp\.json|\.cursor/mcp\.json|\.vscode/mcp\.json|\.codex/config\.toml)$
   pass_filenames: true

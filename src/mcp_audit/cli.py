@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from mcp_audit import __version__
@@ -155,6 +156,13 @@ def _add_common_audit_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Pass full host environment variables to probed stdio servers (disabled by default to protect ambient secrets).",
     )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=4,
+        help="Maximum concurrent MCP servers to live-probe in parallel (default: 4).",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -198,7 +206,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_disc.add_argument("--no-color", action="store_true", help="Disable ANSI color output.")
 
     # rules
-    p_rules = subparsers.add_parser("rules", help="List all built-in audit rules (MA001-MA105).")
+    p_rules = subparsers.add_parser(
+        "rules",
+        help="List all built-in audit rules (MA001-MA011, MA101-MA107).",
+    )
     p_rules.add_argument("--no-color", action="store_true", help="Disable ANSI color output.")
 
     # init
@@ -339,15 +350,27 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
         return 0
 
     if effective_probe:
-        for cfg in configs:
-            if cfg.parse_error:
-                continue
-            for srv in cfg.servers:
-                if srv.disabled or srv.name in policy.ignore_servers:
-                    continue
-                probes.append(
-                    probe_server(srv, timeout=args.timeout, inherit_env=args.inherit_env)
+        targets = [
+            srv
+            for cfg in configs
+            if not cfg.parse_error
+            for srv in cfg.servers
+            if not srv.disabled and srv.name not in policy.ignore_servers
+        ]
+        max_workers = max(1, int(args.jobs))
+        if len(targets) > 1 and max_workers > 1:
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+                probes = list(
+                    pool.map(
+                        lambda s: probe_server(s, timeout=args.timeout, inherit_env=args.inherit_env),
+                        targets,
+                    )
                 )
+        else:
+            probes = [
+                probe_server(srv, timeout=args.timeout, inherit_env=args.inherit_env)
+                for srv in targets
+            ]
 
         probes = _sort_probes(probes, args.sort)
         raw_findings.extend(evaluate_probe_results(probes, policy=policy, apply_ignores=False))

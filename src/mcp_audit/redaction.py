@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 # High-confidence provider token prefixes and patterns
@@ -27,38 +28,31 @@ KNOWN_TOKEN_PREFIX_RE = re.compile(
 )
 
 SENSITIVE_KEY_RE = re.compile(
-    r"(?:^|[_-])(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|AUTHORIZATION|PRIVATE[_-]?KEY|"
+    r"(?:^|[_-])(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|AUTH|AUTHORIZATION|PRIVATE[_-]?KEY|"
     r"ACCESS[_-]?KEY|CLIENT[_-]?SECRET|PAT|BEARER|COOKIE|CREDENTIAL)(?:$|[_-])",
     re.IGNORECASE,
 )
 
 # In URL query params, bare `?key=...` is also commonly an API credential
 SENSITIVE_QUERY_KEY_RE = re.compile(
-    r"^(?:key|api_?key|access_?key|token|secret|password|passwd|auth)$",
+    r"^(?:key|api[_-]?key|access[_-]?key|token|secret|password|passwd|auth)$",
     re.IGNORECASE,
 )
 
 _HEADER_KV_RE = re.compile(r"^([A-Za-z0-9_-]+)(\s*:\s*)(.+)$")
-
-SENSITIVE_FLAG_NAMES = {
-    "-p",
-    "--password",
-    "--passwd",
-    "--pass",
-    "--token",
-    "--api-key",
-    "--apikey",
-    "--secret",
-    "--auth",
-    "--auth-token",
-    "--access-token",
-    "--bearer",
-    "--private-key",
-    "--client-secret",
-}
-
 _BEARER_RE = re.compile(r"(Bearer\s+)([^\s\"']+)", re.IGNORECASE)
-_CRED_URL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")
+_URL_IN_TEXT_RE = re.compile(r"(?:git\+)?[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'`,;)>]+")
+
+
+def is_sensitive_flag(flag: str) -> bool:
+    """Return True if a long CLI flag name (e.g. `--db-password`, `--github-token`) carries secrets.
+
+    Intentionally excludes short single-dash flags like `-p` (which commonly mean port/publish/package).
+    """
+    if not flag.startswith("--") or "=" in flag:
+        return False
+    name = flag.lstrip("-")
+    return bool(SENSITIVE_KEY_RE.search(name))
 
 
 def redact_secret(value: str) -> str:
@@ -80,24 +74,30 @@ def redact_secret(value: str) -> str:
 
 
 def redact_url(url: str) -> str:
-    """Mask userinfo passwords and sensitive query parameters in a URL."""
+    """Mask userinfo credentials (both `user:pass@` and `token@`) and sensitive query parameters."""
+    prefix = ""
+    working = url
+    if working.lower().startswith("git+"):
+        prefix = working[:4]
+        working = working[4:]
+
     try:
-        parsed = urlsplit(url)
+        parsed = urlsplit(working)
     except Exception:
-        return redact_text(url)
+        return url
 
     if not parsed.scheme or not parsed.netloc:
-        return redact_text(url)
+        return url
 
-    # Mask password in userinfo (user:pass@host -> user:****@host)
+    # Mask userinfo: `user:pass@host` -> `user:****@host`, `token@host` -> `<redacted>@host`
     netloc = parsed.netloc
     if "@" in netloc:
         userinfo, hostport = netloc.rsplit("@", 1)
         if ":" in userinfo:
-            user, _ = userinfo.split(":", 1)
-            netloc = f"{user}:****@{hostport}"
-        else:
-            netloc = f"****@{hostport}"
+            user, pwd = userinfo.split(":", 1)
+            netloc = f"{user}:{redact_secret(pwd)}@{hostport}"
+        elif userinfo.lower() != "git":
+            netloc = f"{redact_secret(userinfo)}@{hostport}"
 
     # Mask sensitive query params or values matching secret patterns
     query = parsed.query
@@ -118,18 +118,23 @@ def redact_url(url: str) -> str:
         if changed:
             query = urlencode(redacted_pairs, safe="*")
 
-    return urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+    return prefix + urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
 
 
 def redact_text(text: str) -> str:
-    """Scrub credentialed URLs, Bearer tokens, and known API keys from free text."""
-    out = _CRED_URL_RE.sub(r"\1****\3", text)
+    """Scrub URLs (userinfo + sensitive query params), Bearer tokens, and known API keys from free text."""
+    # First redact any embedded URLs (handles `git+https://ghp_...@github.com/o/r`, `?key=...`, etc.)
+    out = _URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), text)
+
+    # Redact Bearer tokens
     out = _BEARER_RE.sub(
         lambda m: m.group(0)
         if m.group(2).startswith(("$", "%"))
         else f"{m.group(1)}{redact_secret(m.group(2))}",
         out,
     )
+
+    # Redact known secret token patterns
     for label, pattern in SECRET_VALUE_PATTERNS:
         if label == "Credentialed URL":
             continue
@@ -137,28 +142,40 @@ def redact_text(text: str) -> str:
     return out
 
 
+def redact_value(obj: Any) -> Any:
+    """Recursively redact secrets inside structured finding `detail` payloads."""
+    if isinstance(obj, str):
+        return redact_text(obj)
+    if isinstance(obj, dict):
+        return {k: redact_value(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact_value(v) for v in obj]
+    return obj
+
+
 def _is_env_placeholder_like(val: str) -> bool:
     s = val.strip()
-    return bool(re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%", s))
+    return bool(
+        re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%", s)
+    )
 
 
 def redact_args(args: list[str]) -> list[str]:
-    """Mask secrets in CLI argument arrays (--flag=secret, --password secret, URLs, tokens)."""
+    """Mask secrets in CLI argument arrays (--db-password secret, --flag=secret, headers, URLs, tokens)."""
     result: list[str] = []
     i = 0
     while i < len(args):
         arg = args[i]
-        low = arg.lower()
 
-        # Space-separated sensitive flag: `--password SuperSecret`
-        if low in SENSITIVE_FLAG_NAMES and i + 1 < len(args):
+        # Space-separated sensitive long flag: `--db-password SuperSecret`, `--github-token ghp_...`
+        if is_sensitive_flag(arg) and i + 1 < len(args):
             result.append(arg)
             nxt = args[i + 1]
             result.append(nxt if _is_env_placeholder_like(nxt) else redact_secret(nxt))
             i += 2
             continue
 
-        # Key=Value flag: `--api-key=secret` or `--header=Authorization: Bearer ...`
+        # Key=Value flag: `--api-key=secret` or `--db-password=secret`
         if "=" in arg:
             flag_part, val_part = arg.split("=", 1)
             key_clean = flag_part.lstrip("-")

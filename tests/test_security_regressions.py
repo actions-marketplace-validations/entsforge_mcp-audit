@@ -519,3 +519,110 @@ def test_invalid_policy_fails_loudly_and_sarif_uses_real_line_number(tmp_path: P
     )
     sarif = json.loads(format_sarif(report))
     assert sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 4
+
+
+def test_exhaustive_secret_non_leakage_and_docker_flags_v025(tmp_path: Path, capsys) -> None:
+    """Exhaustive audit: fake secrets in every slot must NEVER appear in ANY output format."""
+    secrets = [
+        "ghp_NPXGITTOKEN1234567890abcdefghijk",
+        "DbPassSecret98765",
+        "ghp_FLAGTOKEN1234567890abcdefghijklm",
+        "BareUserinfoSecretToken999",
+        "HeaderSecretVal888",
+        "QueryKeySecret777",
+    ]
+    cfg = tmp_path / ".mcp.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "npx-git-tok": {
+                        "command": "npx",
+                        "args": ["-y", f"git+https://{secrets[0]}@github.com/org/repo"],
+                    },
+                    "custom-flags": {
+                        "command": "python",
+                        "args": [
+                            "--db-password",
+                            secrets[1],
+                            "--github-token",
+                            secrets[2],
+                            "-H",
+                            f"X-Api-Key: {secrets[4]}",
+                        ],
+                    },
+                    "url-bare-token": {
+                        "url": f"https://{secrets[3]}@mcp.example.com/mcp?key={secrets[5]}",
+                    },
+                    "docker-port-and-gpus": {
+                        "command": "docker",
+                        "args": ["run", "--rm", "-p", "8080:8080", "--gpus", "all", "ghcr.io/org/mcp:1.2.3"],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Check all scan formats + discover + probe --dry-run
+    for fmt in ("table", "json", "markdown", "sarif"):
+        assert main(["scan", str(cfg), "--no-user", "--no-config", "--format", fmt, "--fail-on", "none"]) == 0
+        out = capsys.readouterr().out
+        for secret in secrets:
+            assert secret not in out, f"LEAKED `{secret}` in scan --format {fmt}"
+        if fmt == "json":
+            data = json.loads(out)
+            ma001_srvs = {f["server_name"] for f in data["findings"] if f["rule_id"] == "MA001"}
+            assert {"npx-git-tok", "custom-flags", "url-bare-token"} <= ma001_srvs
+            # `docker run -p 8080:8080 --gpus all ghcr.io/org/mcp:1.2.3` must NOT false-positive on MA002
+            ma002_srvs = {f["server_name"] for f in data["findings"] if f["rule_id"] == "MA002"}
+            assert "docker-port-and-gpus" not in ma002_srvs
+
+    assert main(["discover", str(cfg), "--no-user", "--no-color"]) == 0
+    disc_out = capsys.readouterr().out
+    for secret in secrets:
+        assert secret not in disc_out, f"LEAKED `{secret}` in discover"
+    # Short `-p 8080:8080` must NOT be masked as `-p ****`
+    assert "-p 8080:8080" in disc_out
+
+    for fmt in ("table", "json"):
+        assert main(["probe", str(cfg), "--no-user", "--no-config", "--dry-run", "--format", fmt]) == 0
+        dry_out = capsys.readouterr().out
+        for secret in secrets:
+            assert secret not in dry_out, f"LEAKED `{secret}` in probe --dry-run --format {fmt}"
+        assert "8080:8080" in dry_out
+
+
+def test_parallel_probe_jobs_preserves_results(tmp_path: Path, capsys) -> None:
+    mock_srv = Path(__file__).resolve().parent.parent / "examples" / "mock_mcp_server.py"
+    cfg = tmp_path / ".mcp.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "s1": {"command": sys.executable, "args": [str(mock_srv), "clean"]},
+                    "s2": {"command": sys.executable, "args": [str(mock_srv), "clean"]},
+                    "s3": {"command": sys.executable, "args": [str(mock_srv), "clean"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    code = main(
+        [
+            "probe",
+            str(cfg),
+            "--no-user",
+            "--no-config",
+            "--jobs",
+            "3",
+            "--format",
+            "json",
+            "--fail-on",
+            "none",
+        ]
+    )
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [p["server_name"] for p in data["probes"]] == ["s1", "s2", "s3"]
+    assert all(p["ok"] for p in data["probes"])
