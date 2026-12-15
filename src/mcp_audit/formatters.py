@@ -98,8 +98,13 @@ def format_table(
     ]
     if report.probes:
         pct = context_window_percent(report.total_schema_tokens, context_window)
-        prefix = "" if report.token_counting_mode == "anthropic-exact" else "~"
-        mode_tag = "exact" if report.token_counting_mode == "anthropic-exact" else "est"
+        is_exact = report.token_counting_mode != "estimated"
+        prefix = "" if is_exact else "~"
+        mode_tag = (
+            report.token_counting_mode.split(":", 1)[1]
+            if report.token_counting_mode.startswith("tiktoken:")
+            else ("exact" if is_exact else "est")
+        )
         summary_parts.append(
             f"Schema tokens: {prefix}{report.total_schema_tokens:,} ({pct:.1f}% of {context_window // 1000}k, {mode_tag})"
         )
@@ -138,7 +143,8 @@ def format_table(
 
     # Live probe breakdown
     if report.probes:
-        is_exact = report.token_counting_mode == "anthropic-exact"
+        is_exact = report.token_counting_mode != "estimated"
+        per_tool_exact = report.token_counting_mode.startswith("tiktoken:")
         tok_prefix = "" if is_exact else "~"
         total_mcp_tokens = report.total_schema_tokens
         lines.append(_style("Live Probe & Token Budget", _ANSI_BOLD, color))
@@ -165,8 +171,9 @@ def format_table(
             )
             if p.ok and p.tools:
                 heaviest = sorted(p.tools, key=lambda t: -t.estimated_tokens)[:3]
-                top_str = ", ".join(f"{t.name} (~{t.estimated_tokens}t)" for t in heaviest)
-                top_label = "top tools (est)" if is_exact else "top tools"
+                tool_prefix = "" if per_tool_exact else "~"
+                top_str = ", ".join(f"{t.name} ({tool_prefix}{t.estimated_tokens}t)" for t in heaviest)
+                top_label = "top tools (est)" if (is_exact and not per_tool_exact) else "top tools"
                 lines.append(_style(f"    {top_label}: {top_str}", _ANSI_DIM, color))
             elif not p.ok and p.error:
                 lines.append(_style(f"    error: {p.error}", _ANSI_RED, color))
@@ -259,7 +266,7 @@ def format_markdown(report: AuditReport, *, context_window: int = 128_000) -> st
             f"Medium `{counts['medium']}` · Low `{counts['low']}` · Info `{counts['info']}`"
         ),
     ]
-    is_exact = report.token_counting_mode == "anthropic-exact"
+    is_exact = report.token_counting_mode != "estimated"
     tok_prefix = "" if is_exact else "~"
     if report.probes:
         pct = context_window_percent(report.total_schema_tokens, context_window)

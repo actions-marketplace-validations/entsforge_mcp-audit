@@ -12,6 +12,7 @@ from pathlib import Path
 from mcp_audit import __version__
 from mcp_audit.baseline import compare_baseline, load_baseline, save_baseline
 from mcp_audit.discovery import discover_configs
+from mcp_audit.fixer import apply_patches, plan_secret_fixes, plan_server_toggle
 from mcp_audit.formatters import (
     format_discovery,
     format_json,
@@ -29,7 +30,12 @@ from mcp_audit.rules import (
     filter_findings_with_policy,
     run_static_audit,
 )
-from mcp_audit.tokens import DEFAULT_EXACT_MODEL, count_anthropic_tool_tokens
+from mcp_audit.tokens import (
+    DEFAULT_EXACT_MODEL,
+    count_anthropic_tool_tokens,
+    count_tiktoken_tool_tokens,
+    load_tiktoken_encoding,
+)
 
 
 def _parse_severity(value: str) -> Severity | None:
@@ -178,6 +184,15 @@ def _add_common_audit_args(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_EXACT_MODEL,
         help=f"Anthropic model ID used with --exact (default: {DEFAULT_EXACT_MODEL}).",
     )
+    parser.add_argument(
+        "--tokenizer",
+        choices=("estimate", "o200k_base", "cl100k_base"),
+        default="estimate",
+        help=(
+            "Offline token counting backend: built-in zero-dep estimator (default) or exact "
+            "BPE via optional `tiktoken` extra (`pip install 'mcp-audit-kit[tiktoken]'`)."
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -243,6 +258,57 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Overwrite existing policy file if present.",
     )
+
+    # fix
+    p_fix = subparsers.add_parser(
+        "fix",
+        help="Migrate hardcoded env/header secrets to ${ENV_VAR} placeholders (dry-run by default).",
+    )
+    p_fix.add_argument("paths", nargs="*", type=Path, help="Optional MCP config files or directories.")
+    p_fix.add_argument("--no-user", action="store_true", help="Skip user-level global configs.")
+    p_fix.add_argument(
+        "--server",
+        action="append",
+        default=[],
+        help="Limit fixes to specific server name(s) (repeatable).",
+    )
+    p_fix.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write changes to disk (default: preview redacted unified diff without modifying files).",
+    )
+    p_fix.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="Skip creating .bak backup files when --apply is set.",
+    )
+
+    # disable / enable
+    for verb, desc in (
+        ("disable", "Disable one or more MCP servers across discovered client configs."),
+        ("enable", "Re-enable one or more disabled MCP servers across discovered client configs."),
+    ):
+        p_tog = subparsers.add_parser(verb, help=desc)
+        p_tog.add_argument("servers", nargs="+", help="MCP server name(s) to toggle (e.g. excel aws-docs).")
+        p_tog.add_argument(
+            "--path",
+            action="append",
+            dest="paths",
+            type=Path,
+            default=[],
+            help="Optional config file(s) or directory(ies) to target (defaults to auto-discovery).",
+        )
+        p_tog.add_argument("--no-user", action="store_true", help="Skip user-level global configs.")
+        p_tog.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Preview changes without modifying config files.",
+        )
+        p_tog.add_argument(
+            "--no-backup",
+            action="store_true",
+            help="Skip creating .bak backup files when writing changes.",
+        )
 
     return parser
 
@@ -367,6 +433,10 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
     token_mode = "estimated"
     if effective_probe:
         api_key = ""
+        tiktoken_enc = None
+        if args.exact and args.tokenizer != "estimate":
+            print("Error: --exact and --tokenizer cannot be combined; choose one.", file=sys.stderr)
+            return 2
         if args.exact:
             api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
             if not api_key:
@@ -375,6 +445,12 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
                     "(note: --exact sends probed tool schemas to api.anthropic.com).",
                     file=sys.stderr,
                 )
+                return 2
+        elif args.tokenizer != "estimate":
+            try:
+                tiktoken_enc = load_tiktoken_encoding(args.tokenizer)
+            except RuntimeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
                 return 2
 
         targets = [
@@ -417,6 +493,15 @@ def _run_audit_command(args: argparse.Namespace, *, run_probe: bool) -> int:
                     print(f"Error counting exact tokens for `{p.server_name}`: {exc}", file=sys.stderr)
                     return 2
             token_mode = "anthropic-exact"
+        elif tiktoken_enc is not None:
+            for p in probes:
+                if not p.ok or not p.tools:
+                    continue
+                srv_total, per_tool = count_tiktoken_tool_tokens(p.tools, encoding_obj=tiktoken_enc)
+                for tool, tok in zip(p.tools, per_tool, strict=True):
+                    tool.estimated_tokens = tok
+                p.total_schema_tokens = srv_total
+            token_mode = f"tiktoken:{args.tokenizer}"
 
         probes = _sort_probes(probes, args.sort)
         raw_findings.extend(evaluate_probe_results(probes, policy=policy, apply_ignores=False))
@@ -475,6 +560,93 @@ context_window = 128000
 """
 
 
+def _run_fix_command(args: argparse.Namespace) -> int:
+    configs = discover_configs(paths=args.paths or None, include_user=not args.no_user)
+    if not configs:
+        print("No MCP configuration files found.")
+        return 0
+
+    server_filter = set(args.server) if args.server else None
+    patches = plan_secret_fixes(configs, server_filter=server_filter)
+
+    actionable = [p for p in patches if p.changes and not p.skipped_reason]
+    skipped = [p for p in patches if p.skipped_reason]
+
+    for sp in skipped:
+        print(f"Skipped {sp.path}: {sp.skipped_reason}", file=sys.stderr)
+
+    if not actionable:
+        print("No hardcoded env/header secrets requiring migration were found.")
+        return 0
+
+    env_reminders: list[tuple[str, str, Path]] = []
+    for patch in actionable:
+        if patch.had_comments:
+            print(f"Warning: {patch.path} contains JSONC comments that will be stripped when applying.", file=sys.stderr)
+        diff = patch.unified_diff()
+        if diff:
+            print(diff)
+            print("")
+        for ch in patch.changes:
+            if ch.env_var:
+                env_reminders.append((ch.env_var, ch.server_name, patch.path))
+
+    if args.apply:
+        written = apply_patches(actionable, backup=not args.no_backup)
+        for path, bak in written:
+            bak_note = f" (backup: {bak.name})" if bak else ""
+            print(f"Updated {path}{bak_note}")
+    else:
+        print(f"Dry run: {sum(len(p.changes) for p in actionable)} secret(s) across {len(actionable)} file(s) would be migrated.")
+        print("Re-run with --apply to write changes (creates .bak backups by default).")
+
+    if env_reminders:
+        print("\nSet these environment variables before restarting your MCP client:")
+        seen_vars: set[str] = set()
+        for var, srv, path in env_reminders:
+            if var not in seen_vars:
+                seen_vars.add(var)
+                print(f'  export {var}="..."  # server={srv} ({path.name})')
+    return 0
+
+
+def _run_toggle_command(args: argparse.Namespace, *, disable: bool) -> int:
+    configs = discover_configs(paths=args.paths or None, include_user=not args.no_user)
+    if not configs:
+        print("No MCP configuration files found.", file=sys.stderr)
+        return 1
+
+    patches = plan_server_toggle(configs, args.servers, disable=disable)
+    actionable = [p for p in patches if p.changes and not p.skipped_reason]
+    skipped = [p for p in patches if p.skipped_reason]
+
+    for sp in skipped:
+        print(f"Skipped {sp.path}: {sp.skipped_reason}", file=sys.stderr)
+
+    if not actionable:
+        discovered = sorted({s.name for c in configs for s in c.servers})
+        verb = "disable" if disable else "enable"
+        print(f"No matching server changes needed to {verb} {', '.join(args.servers)}.")
+        if discovered:
+            print(f"Discovered servers: {', '.join(discovered)}")
+        return 0 if any(s in discovered for s in args.servers) else 1
+
+    verb_past = "Disabled" if disable else "Enabled"
+    if args.dry_run:
+        for patch in actionable:
+            print(patch.unified_diff())
+            print("")
+        print(f"Dry run: would update {len(actionable)} file(s).")
+        return 0
+
+    written = apply_patches(actionable, backup=not args.no_backup)
+    for (patch, (path, bak)) in zip(actionable, written, strict=True):
+        names = ", ".join(c.server_name for c in patch.changes)
+        bak_note = f" (backup: {bak.name})" if bak else ""
+        print(f"{verb_past} [{names}] in {path}{bak_note}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -482,7 +654,19 @@ def main(argv: list[str] | None = None) -> int:
     # Allow `mcp-audit` with no subcommand to default to `scan`
     if not raw_argv:
         raw_argv = ["scan"]
-    elif raw_argv[0] not in ("scan", "probe", "discover", "rules", "init", "-h", "--help", "--version"):
+    elif raw_argv[0] not in (
+        "scan",
+        "probe",
+        "discover",
+        "rules",
+        "init",
+        "fix",
+        "disable",
+        "enable",
+        "-h",
+        "--help",
+        "--version",
+    ):
         # If first arg looks like a path or flag for scan, default to scan
         raw_argv = ["scan", *raw_argv]
 
@@ -509,6 +693,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(format_discovery(configs, color=supports_color(args.no_color)))
         return 0
+
+    if args.command == "fix":
+        return _run_fix_command(args)
+
+    if args.command == "disable":
+        return _run_toggle_command(args, disable=True)
+
+    if args.command == "enable":
+        return _run_toggle_command(args, disable=False)
 
     if args.command == "probe":
         return _run_audit_command(args, run_probe=True)

@@ -40,6 +40,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+tiktoken = ["tiktoken>=0.7.0"]
+
 [project.urls]
 Homepage = "https://github.com/entsforge/mcp-audit"
 Repository = "https://github.com/entsforge/mcp-audit"

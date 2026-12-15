@@ -653,18 +653,28 @@ def _check_secrets(server: ServerConfig) -> list[Finding]:
                     _inspect("arg_header", hm.group(1), hm.group(2))
                     idx += 1
                     continue
-            if v_strip.startswith(("{", "[")) and '"' in v_strip and ":" in v_strip:
-                for jm in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:\s*"([^"]+)"', v_strip):
+            if v_strip.startswith(("{", "[")) and ":" in v_strip and ('"' in v_strip or "'" in v_strip):
+                for jm in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:\s*"((?:[^"\\]|\\.)+)"', v_strip):
+                    _inspect("arg_json", jm.group(1), jm.group(2))
+                for jm in re.finditer(r"'([A-Za-z0-9_-]+)'\s*:\s*'((?:[^'\\]|\\.)+)'", v_strip):
                     _inspect("arg_json", jm.group(1), jm.group(2))
             _inspect("arg", k_clean, v)
         else:
-            # Check inline JSON object/array arguments like `'{"password":"secret"}'`
+            # Check inline JSON / single-quoted dict arguments like `'{"password":"secret"}'` or `"{'password':'secret'}"`
             stripped_arg = arg.strip()
-            if stripped_arg.startswith(("{", "[")) and '"' in stripped_arg and ":" in stripped_arg:
-                for jm in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:\s*"([^"]+)"', stripped_arg):
+            if stripped_arg.startswith(("{", "[")) and ":" in stripped_arg and ('"' in stripped_arg or "'" in stripped_arg):
+                for jm in re.finditer(r'"([A-Za-z0-9_-]+)"\s*:\s*"((?:[^"\\]|\\.)+)"', stripped_arg):
+                    _inspect("arg_json", jm.group(1), jm.group(2))
+                for jm in re.finditer(r"'([A-Za-z0-9_-]+)'\s*:\s*'((?:[^'\\]|\\.)+)'", stripped_arg):
                     _inspect("arg_json", jm.group(1), jm.group(2))
                 idx += 1
                 continue
+
+            # Check inline shell env assignments inside command strings (`bash -c "export MY_PASSWORD=secret && ..."`)
+            if "=" in arg and "://" not in arg:
+                for am in re.finditer(r"(?<![A-Za-z0-9_/-])([A-Za-z_][A-Za-z0-9_]*)=([^\s\"'`;&|]+)", arg):
+                    if is_sensitive_key_name(am.group(1)):
+                        _inspect("arg", am.group(1), am.group(2))
 
             # Check header-style arguments like `-H "X-Api-Key: secret"` or `-H "Authorization: Basic ..."`
             hdr_match = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", arg) if "://" not in arg else None

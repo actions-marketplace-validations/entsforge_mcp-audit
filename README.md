@@ -51,6 +51,17 @@ mcp-audit probe .mcp.json --no-user --dry-run
 # Live-probe trusted servers, rank by token footprint, and save a schema baseline
 mcp-audit probe .mcp.json --no-user --sort tokens --save-baseline .mcp-baseline.json
 
+# Exact offline BPE counts via optional `tiktoken` extra (`pip install 'mcp-audit-kit[tiktoken]'`)
+mcp-audit probe .mcp.json --no-user --tokenizer o200k_base --sort tokens
+
+# Migrate hardcoded env/header secrets to ${ENV_VAR} (redacted dry-run by default; --apply creates .bak)
+mcp-audit fix .mcp.json --no-user
+mcp-audit fix .mcp.json --no-user --apply
+
+# Quickly disable / re-enable a heavy MCP server across discovered client configs
+mcp-audit disable excel
+mcp-audit enable excel
+
 # Catch silent tool description/schema mutations (rug-pulls) against baseline
 mcp-audit probe .mcp.json --no-user --baseline .mcp-baseline.json
 
@@ -109,23 +120,16 @@ Findings
 
 `mcp-audit` redacts known secret formats (`ghp_***`, `****`) across terminal, JSON, Markdown, SARIF, `discover`, and `--dry-run` outputs. Redaction is best-effort—review logs before sharing them publicly.
 
-## Real-World Token Benchmark (Eager-Loading Worst Case)
+## Real-World Token Benchmark (20 Servers: 10 Node + 10 Python)
 
-We probed **10 real PyPI MCP servers** (114 tools total) with `mcp-audit probe --sort tokens` and verified our zero-dependency estimator against `tiktoken` on these English-heavy schemas (`o200k_base`: **+2.0% aggregate / 5.2% per-tool MAPE**; `cl100k_base`: **+4.7% / 7.4% MAPE**; see [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md) for CJK caveats):
+We probed **20 real npm & PyPI MCP servers** (277 tools total, [reproducible Ubuntu CI run](https://github.com/entsforge/mcp-audit/actions/runs/49549791601)) and verified our zero-dependency estimator against exact `tiktoken` (`o200k_base`: **+6.7% aggregate / 7.6% per-tool MAPE**; `cl100k_base`: **+8.9% / 9.5% MAPE**):
 
-| Server | Tools | `mcp-audit` Est. | `o200k_base` | 128k Ctx % | Heaviest Tool |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `excel-mcp-server` | 46 | ~14,312 | 13,834 | 11.2% | `create_chart` |
-| `arxiv-mcp-server` | 19 | ~3,907 | 3,954 | 3.1% | `search_papers` |
-| `awslabs.aws-documentation-mcp-server` | 5 | ~3,507 | 3,487 | 2.7% | `search_documentation` |
-| `awslabs.terraform-mcp-server` | 7 | ~3,471 | 3,488 | 2.7% | `ExecuteTerragruntCommand` |
-| `wikipedia-mcp` | 22 | ~2,016 | 1,850 | 1.6% | `wikipedia_summarize_article_for_query` |
-| *+ 5 lighter servers (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~3,651 | 3,659 | 2.9% | `markitdown` (~78t total) |
-| **Total (10 servers, eager-loading worst case)** | **114** | **~30,864** | **30,272** | **24.1%** | — |
+![20 Popular MCP Servers Context-Token Benchmark](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/benchmark-20-servers.png)
 
-- Clients using deferred/lazy tool search load fewer schemas per turn. For exact Claude token counts, pass `--exact` (opt-in; requires `ANTHROPIC_API_KEY` and sends probed tool schemas to `api.anthropic.com`).
-- `MA101` evaluation: **15/15** recall on our self-authored labeled corpus ([tests/corpus/ma101_corpus.json](https://github.com/entsforge/mcp-audit/blob/main/tests/corpus/ma101_corpus.json)), **0/10** benign corpus FPs, and **0/114** FPs on these 10 production servers.
-- Full 10-server table, methodology, and reproducible config: [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
+- **Eager-loading worst case:** All 20 servers combined inject **67,676 `o200k_base` tokens** (`52.9%` of 128k / `33.8%` of 200k), with a **187× spread** from `markitdown-mcp` (`74t`) to `excel-mcp-server` (`13,834t`). Clients with deferred/lazy tool search load fewer schemas per turn.
+- **Exact offline or Claude counts:** Pass `--tokenizer o200k_base` with the optional `[tiktoken]` extra (offline, no API key), or opt-in `--exact` with `ANTHROPIC_API_KEY` (sends probed schemas to `api.anthropic.com`).
+- **`MA101` evaluation:** **15/15** recall on our self-authored labeled corpus ([tests/corpus/ma101_corpus.json](https://github.com/entsforge/mcp-audit/blob/main/tests/corpus/ma101_corpus.json)), **0/10** benign corpus FPs, and **0/277** FPs across all 20 real Node & Python servers.
+- Full 20-server table, methodology, and pinned config ([examples/benchmark_20.mcp.json](https://github.com/entsforge/mcp-audit/blob/main/examples/benchmark_20.mcp.json)): [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
 
 ## Rules
 

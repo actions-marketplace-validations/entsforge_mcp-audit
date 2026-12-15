@@ -42,8 +42,8 @@ def estimate_text_tokens(text: str) -> int:
             else:
                 tokens += len(chunk) / 4.0
         elif len(chunk) == 1 and ord(chunk) >= 0x3000:
-            # CJK / Hangul characters average ~1.3 tokens in English-centric BPE
-            tokens += 1.3
+            # CJK / Hangul characters average ~0.85 tokens in o200k_base and ~1.15 in cl100k_base
+            tokens += 0.95
         elif chunk.isdigit():
             # Digits pack ~2.5-3 per token
             tokens += max(1.0, len(chunk) / 2.8)
@@ -205,3 +205,37 @@ def count_anthropic_tool_tokens(
     with_tools_payload = {**base_payload, "tools": anthropic_tools}
     total_with_tools = _post_anthropic_count_tokens(with_tools_payload, api_key=api_key, timeout=timeout)
     return max(0, total_with_tools - base_input_tokens), base_input_tokens
+
+
+def load_tiktoken_encoding(encoding_name: str = "o200k_base") -> Any:
+    """Import optional `tiktoken` dependency and return the requested encoding."""
+    try:
+        import tiktoken  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            f"--tokenizer {encoding_name} requires the optional `tiktoken` package. "
+            "Install it with `pip install 'mcp-audit-kit[tiktoken]'` or run via "
+            "`uvx --with tiktoken mcp-audit-kit probe --tokenizer o200k_base`."
+        ) from exc
+    try:
+        return tiktoken.get_encoding(encoding_name)
+    except Exception as exc:
+        raise RuntimeError(f"Unknown tiktoken encoding `{encoding_name}`: {exc}") from exc
+
+
+def count_tiktoken_tool_tokens(
+    tools: list[Any],
+    *,
+    encoding_obj: Any,
+) -> tuple[int, list[int]]:
+    """Measure exact offline BPE token counts for each tool using a loaded tiktoken encoding."""
+    per_tool: list[int] = []
+    for t in tools:
+        payload = {
+            "name": str(getattr(t, "name", "")),
+            "description": str(getattr(t, "description", "") or ""),
+            "inputSchema": getattr(t, "input_schema", None) or {"type": "object", "properties": {}},
+        }
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        per_tool.append(len(encoding_obj.encode(serialized)) + 12)
+    return sum(per_tool), per_tool

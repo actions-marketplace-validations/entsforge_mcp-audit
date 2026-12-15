@@ -114,6 +114,12 @@ _URL_IN_TEXT_RE = re.compile(r"(?:git\+)?[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'`,;)>]
 _JSON_SECRET_KV_RE = re.compile(
     r'("([A-Za-z0-9_-]+)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")',
 )
+_SINGLE_QUOTE_SECRET_KV_RE = re.compile(
+    r"('([A-Za-z0-9_-]+)'\s*:\s*')([^'\\]*(?:\\.[^'\\]*)*)(')",
+)
+_INLINE_ENV_ASSIGN_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])([A-Za-z_][A-Za-z0-9_]*)=([^\s\"'`;&|]+)",
+)
 
 
 def split_identifier_words(name: str) -> list[str]:
@@ -240,17 +246,36 @@ def _redact_json_secrets(text: str) -> str:
             return f"{prefix}{redact_secret(val)}{suffix}"
         return m.group(0)
 
-    return _JSON_SECRET_KV_RE.sub(_repl, text)
+    out = _JSON_SECRET_KV_RE.sub(_repl, text)
+    if "'" in out:
+        out = _SINGLE_QUOTE_SECRET_KV_RE.sub(_repl, out)
+    return out
+
+
+def _redact_inline_assignments(text: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        key, val = m.group(1), m.group(2)
+        if not val or val == "****" or val.endswith("***") or _is_env_placeholder_like(val):
+            return m.group(0)
+        if is_sensitive_key_name(key):
+            return f"{key}={redact_secret(val)}"
+        return m.group(0)
+
+    return _INLINE_ENV_ASSIGN_RE.sub(_repl, text)
 
 
 def redact_text(text: str) -> str:
-    """Scrub URLs (userinfo/path/query), auth headers, inline JSON secrets, and known tokens."""
+    """Scrub URLs (userinfo/path/query), auth headers, inline JSON/dict/env secrets, and known tokens."""
     # 1. Redact embedded URLs (handles userinfo, path tokens, query params)
     out = _URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), text)
 
-    # 2. Redact inline JSON secret fields (`{"password":"..."}`)
-    if '"' in out and ":" in out:
+    # 2. Redact inline JSON / Python-dict secret fields (`{"password":"..."}`, `{'password':'...'}`)
+    if (":" in out) and ('"' in out or "'" in out):
         out = _redact_json_secrets(out)
+
+    # 3. Redact inline shell/env assignments (`export MY_PASSWORD=secret`)
+    if "=" in out:
+        out = _redact_inline_assignments(out)
 
     # 3. Redact `Authorization: Bearer/Basic/Token/Digest/ApiKey <cred>` headers and standalone `Bearer <token>`
     out = _AUTH_HEADER_TEXT_RE.sub(
@@ -283,6 +308,9 @@ def redact_value(obj: Any) -> Any:
 
 def _is_env_placeholder_like(val: str) -> bool:
     s = val.strip()
+    m = _AUTH_SCHEME_RE.fullmatch(s)
+    if m:
+        s = m.group(3).strip()
     return bool(
         re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%", s)
     )

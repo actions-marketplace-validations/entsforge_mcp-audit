@@ -51,6 +51,17 @@ mcp-audit probe .mcp.json --no-user --dry-run
 # 신뢰하는 MCP 서버에 연결해 토큰 소모순 정렬 + 베이스라인 스냅샷 저장
 mcp-audit probe .mcp.json --no-user --sort tokens --save-baseline .mcp-baseline.json
 
+# 선택적 `tiktoken` extra로 API 키 없이 오프라인 정확 BPE 측정 (`pip install 'mcp-audit-kit[tiktoken]'`)
+mcp-audit probe .mcp.json --no-user --tokenizer o200k_base --sort tokens
+
+# 하드코딩된 env/header 시크릿을 ${ENV_VAR}로 안전 치환 (기본 마스킹 dry-run; --apply 시 .bak 백업 생성)
+mcp-audit fix .mcp.json --no-user
+mcp-audit fix .mcp.json --no-user --apply
+
+# 여러 클라이언트 설정 파일에서 무거운 MCP 서버를 한 명령으로 끄기/켜기
+mcp-audit disable excel
+mcp-audit enable excel
+
 # 저장해 둔 베이스라인과 비교해 툴 설명·스키마 몰래 변조(러그풀) 탐지
 mcp-audit probe .mcp.json --no-user --baseline .mcp-baseline.json
 
@@ -109,23 +120,16 @@ Findings
 
 `mcp-audit`은 알려진 시크릿 형식(`ghp_***`, `****`)을 터미널, JSON, Markdown, SARIF, `discover`, `--dry-run` 출력에서 자동 마스킹합니다. 모든 비표준 형식을 100% 보장할 수는 없으므로 로그를 외부에 공유하기 전 한 번 더 확인하세요.
 
-## 실측 토큰 벤치마크 (전체 스키마 선로딩 최악 기준)
+## 실측 토큰 벤치마크 (공식/인기 MCP 서버 20종: Node 10종 + Python 10종)
 
-실제 PyPI MCP 서버 **10종(총 114개 도구)**을 `mcp-audit probe --sort tokens`로 라이브 프로빙하고 영문 위주 스키마 기준으로 `tiktoken`과 직접 대조했습니다 (`o200k_base` 대비 **합계 +2.0% / 도구당 MAPE 5.2%**, `cl100k_base` 대비 **+4.7% / 7.4%**, 한국어·일본어 오차 한계는 [docs/BENCHMARK.md](docs/BENCHMARK.md) 참고):
+실제 npm · PyPI MCP 서버 **20종(총 277개 도구)**을 Ubuntu CI에서 라이브 프로빙([재현 실행 기록](https://github.com/entsforge/mcp-audit/actions/runs/49549791601))하고 `tiktoken`과 직접 대조했습니다 (`o200k_base` 대비 **합계 +6.7% / 도구당 MAPE 7.6%**, `cl100k_base` 대비 **+8.9% / 9.5%**):
 
-| 서버 | 도구 수 | `mcp-audit` 추정 | `o200k_base` | 128k 컨텍스트 % | 가장 무거운 도구 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| `excel-mcp-server` | 46 | ~14,312 | 13,834 | 11.2% | `create_chart` |
-| `arxiv-mcp-server` | 19 | ~3,907 | 3,954 | 3.1% | `search_papers` |
-| `awslabs.aws-documentation-mcp-server` | 5 | ~3,507 | 3,487 | 2.7% | `search_documentation` |
-| `awslabs.terraform-mcp-server` | 7 | ~3,471 | 3,488 | 2.7% | `ExecuteTerragruntCommand` |
-| `wikipedia-mcp` | 22 | ~2,016 | 1,850 | 1.6% | `wikipedia_summarize_article_for_query` |
-| *그 외 5종 (`aws-cdk`, `duckduckgo`, `time`, `fetch`, `markitdown`)* | 15 | ~3,651 | 3,659 | 2.9% | `markitdown` (전체 ~78t) |
-| **합계 (10개 서버, 선로딩 최악 기준)** | **114** | **~30,864** | **30,272** | **24.1%** | — |
+![20 Popular MCP Servers Context-Token Benchmark](docs/assets/benchmark-20-servers.png)
 
-- 지연 로딩(tool search)을 지원하는 클라이언트는 매 턴 더 적은 스키마를 싣습니다. Claude 정확한 토큰 수가 필요하면 `--exact` 옵션(`ANTHROPIC_API_KEY` 필요, 도구 스키마를 `api.anthropic.com`으로 전송)을 사용할 수 있습니다.
-- `MA101` 평가 결과: 자체 작성 라벨링 코퍼스([tests/corpus/ma101_corpus.json](tests/corpus/ma101_corpus.json)) 기준 **악성 15/15 탐지**, **까다로운 정상 0/10 오탐**, 위 **10개 실제 서버 114개 도구 0/114 오탐**.
-- 전체 10개 서버 비교표, 측정 방식, 재현용 설정 파일은 [docs/BENCHMARK.md](docs/BENCHMARK.md)에서 확인할 수 있습니다.
+- **선로딩(최악) 기준:** 20개 서버 합산 **67,676 `o200k_base` 토큰**(`128k`의 `52.9%` / `200k`의 `33.8%`), `markitdown-mcp`(`74t`)와 `excel-mcp-server`(`13,834t`) 간 **187배 차이**. 지연 로딩(tool search) 클라이언트는 매 턴 더 적은 스키마를 싣습니다.
+- **오프라인 정확 측정 / Claude 실측:** 선택적 `[tiktoken]` extra 설치 후 `--tokenizer o200k_base`(API 키 없이 오프라인)를 쓰거나, Claude 정확 측정용 `--exact`(`ANTHROPIC_API_KEY` 필요, `api.anthropic.com`으로 전송) 옵션을 사용할 수 있습니다.
+- **`MA101` 평가 결과:** 자체 작성 라벨링 코퍼스([tests/corpus/ma101_corpus.json](tests/corpus/ma101_corpus.json)) 기준 **악성 15/15 탐지**, **까다로운 정상 0/10 오탐**, 위 **20개 실제 Node · Python 서버 277개 도구 0/277 오탐**.
+- 전체 20개 서버 비교표, 측정 방식, 고정 버전 설정([examples/benchmark_20.mcp.json](examples/benchmark_20.mcp.json)): [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 ## 검사 규칙
 

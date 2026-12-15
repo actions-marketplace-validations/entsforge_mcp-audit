@@ -2,11 +2,11 @@
 
 Security linters get turned off the moment they produce noisy false alerts. This document tracks real MCP servers tested with `mcp-audit`, labeled `MA101` evaluation metrics, resolved false positives, and intentional heuristic boundaries.
 
-## Real MCP Servers Tested (`v0.3.1`)
+## Real MCP Servers Tested (20 Servers: 10 Node + 10 Python)
 
-Tested live via `uvx` against trusted upstream packages (**10 working servers, 114 real tools** — see calibrated token numbers and `tiktoken` error rates in [docs/BENCHMARK.md](BENCHMARK.md)):
+Tested live on Ubuntu CI ([run #49549791601](https://github.com/entsforge/mcp-audit/actions/runs/49549791601)) via `npx` and `uvx` against trusted upstream packages (**20 working servers, 277 real production tools** — see full calibrated + `tiktoken` table in [docs/BENCHMARK.md](BENCHMARK.md)):
 
-- **`MA101` corpus evaluation** ([tests/corpus/ma101_corpus.json](../tests/corpus/ma101_corpus.json)): **15/15** labeled malicious poisoning cases detected, **0/10** false positives on tricky benign tool descriptions (email BCC, base64 utility, markdown rendering, Korean docs), and **0/114** false positives across all 10 real MCP servers below.
+- **`MA101` corpus evaluation** ([tests/corpus/ma101_corpus.json](../tests/corpus/ma101_corpus.json), self-authored): **15/15** labeled malicious poisoning cases detected, **0/10** false positives on tricky benign tool descriptions, and **0/277** false positives across all 20 real Node (`filesystem`, `memory`, `everything`, `sequential-thinking`, `github`, `playwright`, `context7`, `chrome-devtools`, `desktop-commander`, `repomix`) and Python MCP servers.
 - Scope note: `MA101` targets English + structural poisoning indicators (hidden tags, Unicode smuggling, markdown image exfil, base64 exfil, cross-tool shadowing, fabricated consent, and high-precision Korean directives). Subtle semantic paraphrasing or arbitrary non-English phrasing can still evade static pattern rules.
 
 | Server Package | Publisher | Tools | Est. Tokens | Static (`scan`) | Live (`probe`) | Notes |

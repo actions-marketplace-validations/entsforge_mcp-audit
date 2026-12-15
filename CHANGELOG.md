@@ -7,6 +7,19 @@ All notable changes to `mcp-audit` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **20-Server Node + Python Context-Token Benchmark (`docs/BENCHMARK.md`, `examples/benchmark_20.mcp.json`)**: Live-probed 10 popular `npx` servers (`desktop-commander`, `chrome-devtools`, `playwright`, `github`, `filesystem`, `repomix`, `everything`, `memory`, `context7`, `sequential-thinking`) alongside 10 `uvx` servers (277 tools total; 67,676 exact `o200k_base` tokens; 0/277 `MA101` FPs) with a refreshed chart (`docs/assets/benchmark-20-servers.png`) and updated `docs/assets/demo.gif`.
+- **Safe Remediation Commands (`mcp-audit fix`, `disable`, `enable`)**:
+  - `mcp-audit fix` previews redacted unified diffs migrating hardcoded `env`/`headers` secrets to `${ENV_VAR}` placeholders (`--dry-run` by default; `--apply` writes files with `.bak` backups).
+  - `mcp-audit disable <server>` / `enable <server>` toggles heavy MCP servers across discovered Claude, Cursor, VS Code, Windsurf, and Zed (`enabled`) JSON configs.
+- **Optional Offline BPE Tokenizer (`pip install 'mcp-audit-kit[tiktoken]'`)**: Added `--tokenizer o200k_base|cl100k_base` for exact offline token counting without an API key while keeping default runtime dependencies at zero.
+
+### Improved & Fixed
+- **CJK token calibration**: Tuned CJK/Hangul estimator weight (`1.3` -> `0.95`) to reduce Korean/Japanese overestimation vs `o200k_base` from ~+50% to ~±15%.
+- **Additional redaction & detection coverage**: Scrub and detect inline shell env assignments (`bash -c "export MY_PASSWORD=..."`), single-quoted dict strings (`{'password': '...'}`), and escaped-quote JSON values, while preserving `"Bearer ${VAR}"` env references cleanly.
+
 ## [0.3.2] - 2026-12-15
 
 ### Security & CI Hardening
@@ -35,6 +48,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## 한국어 변경 이력
+
+### [Unreleased]
+
+#### 추가
+- **20종 Node + Python 통합 토큰 벤치마크 (`docs/BENCHMARK.md`, `examples/benchmark_20.mcp.json`)**: 인기 `npx` 서버 10종(`desktop-commander`, `chrome-devtools`, `playwright`, `github`, `filesystem`, `repomix`, `everything`, `memory`, `context7`, `sequential-thinking`)과 `uvx` 서버 10종(총 277개 도구, `o200k_base` 67,676토큰, `MA101` 오탐 0/277)을 실측하고 새 차트(`docs/assets/benchmark-20-servers.png`)와 `docs/assets/demo.gif`를 반영했습니다.
+- **안전 수정·관리 커맨드 (`mcp-audit fix`, `disable`, `enable`)**:
+  - `mcp-audit fix`: 하드코딩된 `env`/`headers` 시크릿을 `${ENV_VAR}`로 치환하는 마스킹 diff를 기본 dry-run으로 미리 보여주고, `--apply` 시 `.bak` 백업과 함께 적용합니다.
+  - `mcp-audit disable <server>` / `enable <server>`: Claude, Cursor, VS Code, Windsurf, Zed(`enabled`) 등 흩어진 설정 파일에서 무거운 서버를 한 명령으로 끄고 켭니다.
+- **선택적 오프라인 BPE 토크나이저 (`pip install 'mcp-audit-kit[tiktoken]'`)**: 기본 런타임 의존성 0개를 유지하면서, API 키 없이 오프라인으로 `o200k_base`/`cl100k_base` 정확 측정을 지원하는 `--tokenizer` 옵션을 추가했습니다.
+
+#### 개선 및 수정
+- **CJK(한/일) 토큰 추정 보정**: CJK 계수를 `1.3`에서 `0.95`로 보정해 `o200k_base` 대비 한/일 과대 추정 오차를 약 +50%에서 ±15% 수준으로 줄였습니다.
+- **시크릿 마스킹/탐지 보강**: 셸 인라인 할당문(`bash -c "export MY_PASSWORD=..."`), 작은따옴표 dict(`{'password': '...'}`), 이스케이프 따옴표 JSON을 탐지·마스킹하고 `"Bearer ${VAR}"` 환경변수 참조는 안전하게 보존합니다.
 
 ### [0.3.2] - 2026-12-15
 
