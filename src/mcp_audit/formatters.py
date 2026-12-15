@@ -10,9 +10,21 @@ from pathlib import Path
 from typing import Any
 
 from mcp_audit import __version__
-from mcp_audit.models import AuditReport, ConfigFile, Finding, Severity
-from mcp_audit.redaction import redact_text, redact_value
-from mcp_audit.rules import RULES_REGISTRY
+from mcp_audit.capabilities import (
+    CAPABILITY_LABELS,
+    CAPABILITY_ORDER,
+    CapabilitySummary,
+    summarize_capabilities,
+)
+from mcp_audit.models import AuditReport, ConfigFile, Finding, ProbeResult, ServerConfig, Severity
+from mcp_audit.redaction import (
+    is_sensitive_key_name,
+    redact_args,
+    redact_text,
+    redact_url,
+    redact_value,
+)
+from mcp_audit.rules import RULES_REGISTRY, _is_env_reference
 from mcp_audit.tokens import build_token_profile, context_window_percent, render_share_bar
 
 
@@ -486,3 +498,420 @@ def format_rules(*, color: bool = True) -> str:
             f"{spec.category:<13} {spec.title}"
         )
     return "\n".join(lines)
+
+
+_HIGH_RISK_RULES = frozenset({"MA001", "MA003", "MA004", "MA011", "MA101"})
+
+
+def compute_check_verdict(
+    findings: list[Finding],
+    probe: ProbeResult | None,
+    capabilities: CapabilitySummary | None,
+    *,
+    context_window: int = 128_000,
+    dry_run: bool = False,
+) -> tuple[str, list[str]]:
+    """Compute pre-install X-Ray verdict (`PASS`, `CAUTION`, `HIGH RISK`) and reasons."""
+    reasons: list[str] = []
+
+    critical_rules = sorted({f.rule_id for f in findings if f.severity == Severity.CRITICAL})
+    high_risk_hits = sorted(
+        {
+            f.rule_id
+            for f in findings
+            if f.severity in (Severity.CRITICAL, Severity.HIGH) and f.rule_id in _HIGH_RISK_RULES
+        }
+    )
+
+    if critical_rules:
+        reasons.append(f"critical finding(s): {', '.join(critical_rules)}")
+    if high_risk_hits:
+        extra = [r for r in high_risk_hits if r not in critical_rules]
+        if extra:
+            reasons.append(f"high-risk finding(s): {', '.join(extra)}")
+    if probe is not None and not probe.ok:
+        reasons.append("live probe failed")
+
+    if reasons:
+        return "HIGH RISK", reasons
+
+    caution_reasons: list[str] = []
+    other_high_med = sorted(
+        {f.rule_id for f in findings if f.severity in (Severity.HIGH, Severity.MEDIUM)}
+    )
+    if other_high_med:
+        caution_reasons.append(f"findings: {', '.join(other_high_med)}")
+
+    if capabilities is not None:
+        if capabilities.counts.get("shell_exec", 0) > 0:
+            caution_reasons.append(f"{capabilities.counts['shell_exec']} shell/exec tool(s)")
+        if capabilities.counts.get("destructive", 0) > 0:
+            caution_reasons.append(f"{capabilities.counts['destructive']} destructive tool(s)")
+
+    if probe is not None and probe.ok and context_window > 0:
+        pct = context_window_percent(probe.total_schema_tokens, context_window)
+        if pct >= 5.0:
+            caution_reasons.append(f"high token footprint ({pct:.1f}% of {context_window // 1000}k)")
+
+    if caution_reasons:
+        return "CAUTION", caution_reasons
+
+    if dry_run:
+        return "PASS", ["static checks clean (dry-run; server not executed)"]
+    return "PASS", ["no high-risk findings or exec/destructive tools detected"]
+
+
+def _env_var_placeholder(server_name: str, key: str) -> str:
+    raw = f"{server_name}_{key}".upper()
+    cleaned = re.sub(r"[^A-Z0-9]+", "_", raw).strip("_")
+    if not cleaned or cleaned[0].isdigit():
+        cleaned = f"MCP_{cleaned}"
+    return f"${{{cleaned}}}"
+
+
+def build_safe_config_snippet(server: ServerConfig) -> dict[str, Any]:
+    """Build a secret-safe `mcpServers` JSON snippet for copy-pasting into client configs."""
+    entry: dict[str, Any] = {}
+    if server.transport == "stdio" and server.command:
+        entry["command"] = server.command
+        if server.args:
+            entry["args"] = redact_args(server.args)
+        if server.env:
+            safe_env: dict[str, str] = {}
+            for k, v in server.env.items():
+                if _is_env_reference(v):
+                    safe_env[k] = v
+                elif is_sensitive_key_name(k) or redact_text(v) != v:
+                    safe_env[k] = f"${{{k}}}"
+                else:
+                    safe_env[k] = redact_text(v)
+            entry["env"] = safe_env
+    elif server.url:
+        entry["url"] = redact_url(server.url)
+        if server.headers:
+            safe_headers: dict[str, str] = {}
+            for k, v in server.headers.items():
+                if _is_env_reference(v):
+                    safe_headers[k] = v
+                elif is_sensitive_key_name(k) or redact_text(v) != v:
+                    scheme_match = re.match(r"^(Bearer|Basic|Token|ApiKey)\s+", v, re.IGNORECASE)
+                    placeholder = _env_var_placeholder(server.name, k)
+                    if scheme_match:
+                        safe_headers[k] = f"{scheme_match.group(1)} {placeholder}"
+                    else:
+                        safe_headers[k] = placeholder
+                else:
+                    safe_headers[k] = redact_text(v)
+            entry["headers"] = safe_headers
+
+    return {"mcpServers": {server.name: entry}}
+
+
+def _check_pin_hint(server: ServerConfig, probe: ProbeResult | None) -> str | None:
+    if server.transport != "stdio" or not server.command or probe is None or not probe.ok:
+        return None
+    cmd = Path(server.command).name.lower()
+    if cmd not in ("npx", "npx.cmd", "uvx", "uvx.exe"):
+        return None
+    version = str(probe.server_info.get("version", "") or "").strip()
+    if not version or not re.match(r"^[0-9]+\.[0-9]+", version):
+        return None
+    op = "@" if cmd.startswith("npx") else "=="
+    return f"Server reported version {version}; consider pinning your package argument with `{op}{version}`."
+
+
+def format_check_table(
+    server: ServerConfig,
+    findings: list[Finding],
+    probe: ProbeResult | None,
+    *,
+    capabilities: CapabilitySummary | None = None,
+    color: bool = True,
+    context_window: int = 128_000,
+    token_counting_mode: str = "estimated",
+    top_n: int = 8,
+    dry_run: bool = False,
+) -> str:
+    """Render a pre-install MCP X-Ray report for terminal output."""
+    if capabilities is None and probe is not None and probe.ok:
+        capabilities = summarize_capabilities(probe.tools)
+
+    verdict, reasons = compute_check_verdict(
+        findings, probe, capabilities, context_window=context_window, dry_run=dry_run
+    )
+    verdict_colors = {
+        "PASS": _ANSI_BOLD + _ANSI_GREEN,
+        "CAUTION": _ANSI_BOLD + _ANSI_YELLOW,
+        "HIGH RISK": _ANSI_BOLD + _ANSI_BRIGHT_RED,
+    }
+
+    lines: list[str] = []
+    lines.append(
+        _style(f"mcp-audit v{__version__}", _ANSI_BOLD + _ANSI_CYAN, color)
+        + _style(" — Pre-Install MCP Server X-Ray", _ANSI_DIM, color)
+    )
+    lines.append("")
+    lines.append(f"  Target:    {server.name} ({server.transport}) — {server.target_summary}")
+    lines.append(
+        "  Verdict:   "
+        + _style(f"[{verdict}]", verdict_colors[verdict], color)
+        + f" ({'; '.join(reasons)})"
+    )
+
+    if dry_run:
+        lines.append(
+            _style(
+                "  Mode:      Dry run (static checks only; server process was NOT executed)",
+                _ANSI_YELLOW,
+                color,
+            )
+        )
+    elif probe is not None:
+        if probe.ok:
+            pct = context_window_percent(probe.total_schema_tokens, context_window)
+            is_exact = token_counting_mode != "estimated"
+            prefix = "" if is_exact else "~"
+            mode_tag = (
+                token_counting_mode.split(":", 1)[1]
+                if token_counting_mode.startswith("tiktoken:")
+                else ("exact" if is_exact else "est")
+            )
+            srv_label = probe.server_info.get("name", "")
+            srv_ver = probe.server_info.get("version", "")
+            if srv_label:
+                id_text = f"{srv_label} {srv_ver}".strip()
+                lines.append(f"  Server:    {id_text}  (protocol {probe.protocol_version or 'unknown'})")
+            lines.append(
+                f"  Footprint: {len(probe.tools)} tool(s), {probe.resources_count} resource(s), "
+                f"{probe.prompts_count} prompt(s)  |  {prefix}{probe.total_schema_tokens:,} tokens "
+                f"({pct:.1f}% of {context_window // 1000}k, {mode_tag})  |  {probe.latency_ms:.0f}ms"
+            )
+        else:
+            lines.append(
+                _style(
+                    f"  Probe err: {redact_text(probe.error or 'unknown error')}",
+                    _ANSI_RED,
+                    color,
+                )
+            )
+
+    if capabilities is not None and capabilities.tools:
+        lines.append("")
+        source_note = (
+            f"{capabilities.annotated_tools} annotated, {capabilities.inferred_tools} inferred"
+        )
+        lines.append(_style(f"Capability Profile ({source_note})", _ANSI_BOLD, color))
+        for cap in CAPABILITY_ORDER:
+            cnt = capabilities.counts.get(cap, 0)
+            if cnt == 0:
+                continue
+            label = CAPABILITY_LABELS[cap]
+            bar = render_share_bar((cnt / len(capabilities.tools)) * 100.0, width=16)
+            cap_color = (
+                _ANSI_RED
+                if cap in ("shell_exec", "destructive")
+                else (_ANSI_YELLOW if cap in ("file_write", "network") else _ANSI_GREEN)
+            )
+            lines.append(
+                f"  {_style(f'{label:<20}', cap_color, color)} {cnt:>3}  {bar}"
+            )
+
+        ranked_tools = sorted(
+            capabilities.tools,
+            key=lambda t: (
+                0 if t.risk == "high" else (1 if t.risk == "medium" else 2),
+                -t.estimated_tokens,
+                t.name,
+            ),
+        )
+        shown = ranked_tools[: max(1, top_n)]
+        lines.append("")
+        lines.append(_style(f"Notable Tools (top {len(shown)} of {len(capabilities.tools)} by risk & tokens)", _ANSI_BOLD, color))
+        lines.append(f"  {'TOOL':<32} {'RISK':<8} {'TOKENS':>8}  {'CAPABILITIES':<26} SOURCE")
+        lines.append("  " + "-" * 86)
+        is_exact_tool = token_counting_mode.startswith("tiktoken:")
+        t_prefix = "" if is_exact_tool else "~"
+        for tc in shown:
+            tname = tc.name if len(tc.name) <= 32 else tc.name[:29] + "..."
+            risk_col = (
+                _ANSI_RED if tc.risk == "high" else (_ANSI_YELLOW if tc.risk == "medium" else _ANSI_GREEN)
+            )
+            tags_str = ", ".join(tc.tags)
+            if len(tags_str) > 26:
+                tags_str = tags_str[:23] + "..."
+            lines.append(
+                f"  {tname:<32} {_style(f'{tc.risk.upper():<8}', risk_col, color)} "
+                f"{f'{t_prefix}{tc.estimated_tokens:,}':>8}  {tags_str:<26} {tc.source}"
+            )
+
+    lines.append("")
+    if not findings:
+        lines.append(_style("Security Findings: none.", _ANSI_GREEN, color))
+    else:
+        lines.append(_style(f"Security Findings ({len(findings)})", _ANSI_BOLD, color))
+        for raw_f in sorted(findings, key=lambda item: (-item.severity.rank, item.rule_id)):
+            f = _safe_finding(raw_f)
+            badge = _severity_badge(f.severity, color)
+            lines.append(f"  {badge} {f.rule_id}  {f.title}")
+            lines.append(f"      {f.message}")
+            lines.append(_style(f"      Fix: {f.remediation}", _ANSI_DIM, color))
+
+    snippet_json = redact_text(json.dumps(build_safe_config_snippet(server), indent=2, ensure_ascii=False))
+    lines.append("")
+    lines.append(_style("Safe Config Snippet (secrets redacted)", _ANSI_BOLD, color))
+    for sl in snippet_json.splitlines():
+        lines.append(f"  {sl}")
+    pin_hint = _check_pin_hint(server, probe)
+    if pin_hint:
+        lines.append(_style(f"  Tip: {pin_hint}", _ANSI_DIM, color))
+
+    return "\n".join(lines)
+
+
+def format_check_markdown(
+    server: ServerConfig,
+    findings: list[Finding],
+    probe: ProbeResult | None,
+    *,
+    capabilities: CapabilitySummary | None = None,
+    context_window: int = 128_000,
+    token_counting_mode: str = "estimated",
+    top_n: int = 8,
+    dry_run: bool = False,
+) -> str:
+    """Render a pre-install MCP X-Ray report as Markdown."""
+    if capabilities is None and probe is not None and probe.ok:
+        capabilities = summarize_capabilities(probe.tools)
+
+    verdict, reasons = compute_check_verdict(
+        findings, probe, capabilities, context_window=context_window, dry_run=dry_run
+    )
+    lines = [
+        f"# mcp-audit check — `{server.name}`",
+        "",
+        f"- **Target:** `{server.target_summary}` (`{server.transport}`)",
+        f"- **Verdict:** **{verdict}** ({'; '.join(reasons)})",
+    ]
+    if dry_run:
+        lines.append("- **Mode:** Dry run (static checks only; server not executed)")
+    elif probe is not None and probe.ok:
+        pct = context_window_percent(probe.total_schema_tokens, context_window)
+        prefix = "" if token_counting_mode != "estimated" else "~"
+        lines.append(
+            f"- **Footprint:** {len(probe.tools)} tools, {prefix}{probe.total_schema_tokens:,} tokens "
+            f"({pct:.1f}% of {context_window // 1000}k), {probe.latency_ms:.0f}ms"
+        )
+    elif probe is not None and probe.error:
+        lines.append(f"- **Probe Error:** `{redact_text(probe.error)}`")
+
+    if capabilities is not None and capabilities.tools:
+        lines.extend(
+            [
+                "",
+                f"## Capability Profile ({capabilities.annotated_tools} annotated, {capabilities.inferred_tools} inferred)",
+                "",
+                "| Capability | Tools |",
+                "|---|---:|",
+            ]
+        )
+        for cap in CAPABILITY_ORDER:
+            cnt = capabilities.counts.get(cap, 0)
+            if cnt:
+                lines.append(f"| {CAPABILITY_LABELS[cap]} | {cnt} |")
+
+        ranked = sorted(
+            capabilities.tools,
+            key=lambda t: (
+                0 if t.risk == "high" else (1 if t.risk == "medium" else 2),
+                -t.estimated_tokens,
+                t.name,
+            ),
+        )[: max(1, top_n)]
+        lines.extend(
+            [
+                "",
+                "## Notable Tools",
+                "",
+                "| Tool | Risk | Tokens | Capabilities | Source |",
+                "|---|---|---:|---|---|",
+            ]
+        )
+        t_prefix = "" if token_counting_mode.startswith("tiktoken:") else "~"
+        for tc in ranked:
+            lines.append(
+                f"| `{tc.name}` | {tc.risk.upper()} | {t_prefix}{tc.estimated_tokens:,} | "
+                f"{', '.join(tc.tags)} | {tc.source} |"
+            )
+
+    lines.extend(["", "## Security Findings", ""])
+    if not findings:
+        lines.append("No security findings.")
+    else:
+        lines.extend(["| Severity | Rule | Message | Fix |", "|---|---|---|---|"])
+        for raw_f in sorted(findings, key=lambda item: (-item.severity.rank, item.rule_id)):
+            f = _safe_finding(raw_f)
+            msg = f.message.replace("|", "\\|")
+            fix = f.remediation.replace("|", "\\|")
+            lines.append(f"| **{f.severity.value.upper()}** | `{f.rule_id}` | {msg} | {fix} |")
+
+    snippet_json = redact_text(json.dumps(build_safe_config_snippet(server), indent=2, ensure_ascii=False))
+    lines.extend(["", "## Safe Config Snippet", "", "```json", snippet_json, "```"])
+    pin_hint = _check_pin_hint(server, probe)
+    if pin_hint:
+        lines.extend(["", f"> {pin_hint}"])
+    return "\n".join(lines)
+
+
+def format_check_json(
+    server: ServerConfig,
+    findings: list[Finding],
+    probe: ProbeResult | None,
+    *,
+    capabilities: CapabilitySummary | None = None,
+    context_window: int = 128_000,
+    token_counting_mode: str = "estimated",
+    dry_run: bool = False,
+) -> str:
+    """Render a pre-install MCP X-Ray report as machine-readable JSON."""
+    if capabilities is None and probe is not None and probe.ok:
+        capabilities = summarize_capabilities(probe.tools)
+
+    verdict, reasons = compute_check_verdict(
+        findings, probe, capabilities, context_window=context_window, dry_run=dry_run
+    )
+    safe_findings = [_safe_finding(f).to_dict() for f in findings]
+    snippet = json.loads(
+        redact_text(json.dumps(build_safe_config_snippet(server), ensure_ascii=False))
+    )
+
+    payload: dict[str, Any] = {
+        "tool": "mcp-audit",
+        "command": "check",
+        "version": __version__,
+        "dry_run": dry_run,
+        "target": {
+            "name": server.name,
+            "transport": server.transport,
+            "summary": server.target_summary,
+        },
+        "verdict": verdict,
+        "verdict_reasons": reasons,
+        "context_window": context_window,
+        "token_counting_mode": token_counting_mode,
+        "probe": (
+            {
+                **probe.to_dict(),
+                "error": redact_text(probe.error) if probe.error else None,
+                "context_window_percent": round(
+                    context_window_percent(probe.total_schema_tokens, context_window), 2
+                ),
+            }
+            if probe is not None
+            else None
+        ),
+        "capabilities": capabilities.to_dict() if capabilities is not None else None,
+        "findings": safe_findings,
+        "safe_config_snippet": snippet,
+        "pin_hint": _check_pin_hint(server, probe),
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False)

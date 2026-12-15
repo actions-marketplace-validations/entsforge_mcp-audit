@@ -5,15 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from mcp_audit import __version__
 from mcp_audit.baseline import compare_baseline, load_baseline, save_baseline
+from mcp_audit.capabilities import summarize_capabilities
 from mcp_audit.discovery import discover_configs
 from mcp_audit.fixer import apply_patches, plan_secret_fixes, plan_server_toggle
 from mcp_audit.formatters import (
+    format_check_json,
+    format_check_markdown,
+    format_check_table,
     format_discovery,
     format_json,
     format_markdown,
@@ -22,7 +28,7 @@ from mcp_audit.formatters import (
     format_table,
     supports_color,
 )
-from mcp_audit.models import AuditReport, ProbeResult, Severity
+from mcp_audit.models import AuditReport, ConfigFile, ProbeResult, ServerConfig, Severity
 from mcp_audit.probe import probe_server
 from mcp_audit.rules import (
     AuditPolicy,
@@ -225,6 +231,125 @@ def build_parser() -> argparse.ArgumentParser:
         help="Live-probe MCP servers via JSON-RPC to inspect latency, tool count, token bloat, and poisoning.",
     )
     _add_common_audit_args(p_probe)
+
+    # check (pre-install MCP server X-Ray)
+    p_check = subparsers.add_parser(
+        "check",
+        help="Pre-install X-Ray for a single MCP command or URL (tokens, capabilities, security, safe snippet).",
+    )
+    p_check.add_argument(
+        "--name",
+        default=None,
+        help="Optional server name label used in the report and safe config snippet.",
+    )
+    p_check.add_argument(
+        "-e",
+        "--env",
+        action="append",
+        default=[],
+        metavar="KEY=VAL",
+        help="Environment variable to pass to a stdio server (repeatable; secrets are redacted in output).",
+    )
+    p_check.add_argument(
+        "-H",
+        "--header",
+        action="append",
+        default=[],
+        metavar="KEY: VALUE",
+        help="HTTP header to pass to a remote MCP URL (repeatable; secrets are redacted in output).",
+    )
+    p_check.add_argument(
+        "--format",
+        choices=("table", "json", "markdown"),
+        default="table",
+        help="Output format (default: table).",
+    )
+    p_check.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=None,
+        help="Write formatted report to a file instead of stdout.",
+    )
+    p_check.add_argument(
+        "--fail-on",
+        type=_parse_severity,
+        default=Severity.HIGH,
+        help="Exit with code 1 if any finding meets or exceeds this severity (default: high; use 'none' to disable).",
+    )
+    p_check.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="RULE_ID",
+        help="Ignore a specific rule ID (e.g. --ignore MA002). Repeatable.",
+    )
+    p_check.add_argument(
+        "--timeout",
+        type=float,
+        default=12.0,
+        help="Live probe timeout in seconds (default: 12.0).",
+    )
+    p_check.add_argument(
+        "--context-window",
+        type=int,
+        default=128_000,
+        help="Context window size used for percentage calculations (default: 128000).",
+    )
+    p_check.add_argument(
+        "--max-server-tokens",
+        type=int,
+        default=None,
+        help="Override per-server tool schema token warning threshold (default: 3000).",
+    )
+    p_check.add_argument(
+        "--top",
+        type=int,
+        default=8,
+        help="Number of notable tools to display in the breakdown (default: 8).",
+    )
+    p_check.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run static checks only without executing the server or sending HTTP requests.",
+    )
+    p_check.add_argument(
+        "--inherit-env",
+        action="store_true",
+        help="Pass full host environment variables to the probed stdio server (disabled by default).",
+    )
+    p_check.add_argument(
+        "--exact",
+        action="store_true",
+        help=(
+            "Opt-in: count exact Claude tool-schema tokens via Anthropic count_tokens API "
+            "(requires ANTHROPIC_API_KEY; sends tool schemas to api.anthropic.com)."
+        ),
+    )
+    p_check.add_argument(
+        "--exact-model",
+        default=DEFAULT_EXACT_MODEL,
+        help=f"Anthropic model ID used with --exact (default: {DEFAULT_EXACT_MODEL}).",
+    )
+    p_check.add_argument(
+        "--tokenizer",
+        choices=("estimate", "o200k_base", "cl100k_base"),
+        default="estimate",
+        help=(
+            "Offline token counting backend: built-in zero-dep estimator (default) or exact "
+            "BPE via optional `tiktoken` extra (`pip install 'mcp-audit-kit[tiktoken]'`)."
+        ),
+    )
+    p_check.add_argument(
+        "--no-color",
+        action="store_true",
+        help="Disable ANSI color output.",
+    )
+    p_check.add_argument(
+        "target",
+        nargs=argparse.REMAINDER,
+        help="MCP server command + args (e.g. `npx -y @playwright/mcp`) or HTTP URL.",
+    )
 
     # discover
     p_disc = subparsers.add_parser(
@@ -647,6 +772,250 @@ def _run_toggle_command(args: argparse.Namespace, *, disable: bool) -> int:
     return 0
 
 
+_CHECK_RUNNER_VALUE_FLAGS = frozenset(
+    {
+        "--from",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--python",
+        "-p",
+        "--package",
+        "--prerelease",
+        "--index-url",
+        "--extra-index-url",
+        "--registry",
+        "--cache",
+        "-c",
+        "--cwd",
+    }
+)
+
+
+def _slugify_server_name(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip().lower()).strip("-._")
+    return cleaned or "target-server"
+
+
+def _infer_check_server_name(
+    *,
+    command: str | None,
+    cmd_args: list[str],
+    url: str | None,
+) -> str:
+    if url:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        for prefix in ("mcp.", "api.", "www."):
+            if host.startswith(prefix) and len(host) > len(prefix):
+                host = host[len(prefix) :]
+        base = host.split(".")[0] if host else "remote-mcp"
+        return _slugify_server_name(base)
+
+    assert command is not None
+    cmd_base = Path(command).stem.lower()
+    if cmd_base in ("npx", "uvx", "bunx", "pnpx"):
+        skip_next = False
+        for tok in cmd_args:
+            if skip_next:
+                skip_next = False
+                continue
+            if tok in _CHECK_RUNNER_VALUE_FLAGS:
+                skip_next = True
+                continue
+            if tok.startswith("-"):
+                continue
+            pkg = tok
+            # Strip npm/python version specifiers
+            if pkg.startswith("@") and "/" in pkg:
+                scope_part, rest = pkg.split("/", 1)
+                rest = rest.split("@", 1)[0]
+                pkg = f"{scope_part.lstrip('@')}-{rest}" if rest == "mcp" else rest
+            else:
+                pkg = re.split(r"(?:==|>=|<=|~=|!=|@)", pkg, maxsplit=1)[0]
+            return _slugify_server_name(pkg)
+
+    if cmd_base in ("python", "python3", "py", "node", "deno", "bun"):
+        for tok in cmd_args:
+            if tok.startswith("-"):
+                continue
+            p = Path(tok)
+            if p.suffix.lower() in (".py", ".js", ".mjs", ".cjs", ".ts"):
+                return _slugify_server_name(p.stem)
+            break
+
+    return _slugify_server_name(cmd_base)
+
+
+def _run_check_command(args: argparse.Namespace) -> int:
+    target = list(args.target or [])
+    if target and target[0] == "--":
+        target = target[1:]
+    if not target:
+        print(
+            "Error: `mcp-audit check` requires a server command or HTTP URL "
+            "(e.g. `mcp-audit check npx -y @playwright/mcp` or `mcp-audit check https://example.com/mcp`).",
+            file=sys.stderr,
+        )
+        return 2
+
+    env_map: dict[str, str] = {}
+    for item in args.env:
+        if "=" not in item:
+            print("Error: --env entries must use KEY=VALUE format.", file=sys.stderr)
+            return 2
+        k, v = item.split("=", 1)
+        k = k.strip()
+        if not k:
+            print("Error: --env variable name cannot be empty.", file=sys.stderr)
+            return 2
+        env_map[k] = v
+
+    headers_map: dict[str, str] = {}
+    for item in args.header:
+        if ":" not in item:
+            print("Error: --header entries must use 'Key: Value' format.", file=sys.stderr)
+            return 2
+        k, v = item.split(":", 1)
+        k = k.strip()
+        if not k:
+            print("Error: --header name cannot be empty.", file=sys.stderr)
+            return 2
+        headers_map[k] = v.strip()
+
+    is_url = len(target) == 1 and target[0].lower().startswith(("http://", "https://"))
+    if is_url:
+        transport = "http"
+        command = None
+        cmd_args: list[str] = []
+        url: str | None = target[0]
+    else:
+        transport = "stdio"
+        command = target[0]
+        cmd_args = target[1:]
+        url = None
+
+    server_name = args.name or _infer_check_server_name(command=command, cmd_args=cmd_args, url=url)
+    server = ServerConfig(
+        name=server_name,
+        source_file=Path("<cli>"),
+        client="cli-check",
+        scope="explicit",
+        transport=transport,
+        command=command,
+        args=cmd_args,
+        env=env_map,
+        url=url,
+        headers=headers_map,
+    )
+    cfg = ConfigFile(path=Path("<cli>"), client="cli-check", scope="explicit", servers=[server])
+
+    policy = AuditPolicy()
+    policy.ignore_rules.update(r.upper() for r in args.ignore)
+    policy.context_window = args.context_window
+    if args.max_server_tokens is not None:
+        policy.max_server_tokens = args.max_server_tokens
+
+    # Pre-probe token backend checks BEFORE launching any external process
+    api_key = ""
+    tiktoken_enc = None
+    token_mode = "estimated"
+    if not args.dry_run:
+        if args.exact and args.tokenizer != "estimate":
+            print("Error: --exact and --tokenizer cannot be combined; choose one.", file=sys.stderr)
+            return 2
+        if args.exact:
+            api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+            if not api_key:
+                print(
+                    "Error: --exact requires ANTHROPIC_API_KEY to be set "
+                    "(note: --exact sends probed tool schemas to api.anthropic.com).",
+                    file=sys.stderr,
+                )
+                return 2
+        elif args.tokenizer != "estimate":
+            try:
+                tiktoken_enc = load_tiktoken_encoding(args.tokenizer)
+            except RuntimeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+
+    raw_findings = run_static_audit([cfg], policy=policy, apply_ignores=False)
+    probe: ProbeResult | None = None
+    capabilities = None
+
+    if not args.dry_run:
+        probe = probe_server(server, timeout=args.timeout, inherit_env=args.inherit_env)
+        if probe.ok and probe.tools:
+            if args.exact:
+                try:
+                    exact_total, _ = count_anthropic_tool_tokens(
+                        probe.tools,
+                        api_key=api_key,
+                        model=args.exact_model,
+                        timeout=max(10.0, args.timeout),
+                    )
+                    probe.total_schema_tokens = exact_total
+                    token_mode = "anthropic-exact"
+                except RuntimeError as exc:
+                    print(f"Error counting exact tokens: {exc}", file=sys.stderr)
+                    return 2
+            elif tiktoken_enc is not None:
+                srv_total, per_tool = count_tiktoken_tool_tokens(probe.tools, encoding_obj=tiktoken_enc)
+                for tool, tok in zip(probe.tools, per_tool, strict=True):
+                    tool.estimated_tokens = tok
+                probe.total_schema_tokens = srv_total
+                token_mode = f"tiktoken:{args.tokenizer}"
+            capabilities = summarize_capabilities(probe.tools)
+        raw_findings.extend(evaluate_probe_results([probe], policy=policy, apply_ignores=False))
+
+    findings, _ = filter_findings_with_policy(raw_findings, policy)
+
+    color = supports_color(args.no_color) and args.output is None
+    if args.format == "json":
+        rendered = format_check_json(
+            server,
+            findings,
+            probe,
+            capabilities=capabilities,
+            context_window=policy.context_window,
+            token_counting_mode=token_mode,
+            dry_run=args.dry_run,
+        )
+    elif args.format == "markdown":
+        rendered = format_check_markdown(
+            server,
+            findings,
+            probe,
+            capabilities=capabilities,
+            context_window=policy.context_window,
+            token_counting_mode=token_mode,
+            top_n=args.top,
+            dry_run=args.dry_run,
+        )
+    else:
+        rendered = format_check_table(
+            server,
+            findings,
+            probe,
+            capabilities=capabilities,
+            color=color,
+            context_window=policy.context_window,
+            token_counting_mode=token_mode,
+            top_n=args.top,
+            dry_run=args.dry_run,
+        )
+
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+
+    report = AuditReport(configs=[cfg], findings=findings, probes=[probe] if probe else [])
+    return 1 if report.has_failure(args.fail_on) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -657,6 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
     elif raw_argv[0] not in (
         "scan",
         "probe",
+        "check",
         "discover",
         "rules",
         "init",
@@ -702,6 +1072,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "enable":
         return _run_toggle_command(args, disable=False)
+
+    if args.command == "check":
+        return _run_check_command(args)
 
     if args.command == "probe":
         return _run_audit_command(args, run_probe=True)

@@ -20,7 +20,10 @@ MCP(Model Context Protocol) 서버 설정의 보안 취약점을 정적 검사�
 - **숨겨진 토큰 낭비** — 지연 로딩을 쓰지 않는 클라이언트에서는 연결된 MCP 서버의 도구 설명 전체가 *매 대화마다* 프롬프트에 들어가 컨텍스트 창을 조용히 잡아먹는 문제
 - **몰래 바뀌는 도구 설명(러그풀)** — 멀쩡하던 MCP 서버가 나중에 도구 설명을 바꿔 AI에게 숨겨진 지시를 끼워 넣는 공격
 
-**어떤 위치의 도구인가요?** `mcp-audit`은 `snyk-agent-scan`이나 `cisco-ai-defense/mcp-scanner` 같은 무거운 엔터프라이즈 보안 제품을 대체하는 도구가 아니라, **1차 경량 오프라인(기본값 기준) 설정 린터 + 토큰/지연 시간 프로파일러**입니다. **기본 실행 시 외부 전송 0 · API 키 0 · 외부 의존성 0**(`--exact` 옵트인 시에만 Anthropic `count_tokens` API로 도구 스키마 전송)으로 정적 `scan` 기준 0.1초대에 실행되며, 설정 실수와 토큰 낭비를 빠르게 잡아냅니다.
+**기존 도구와 무엇이 다른가요?** 보안 스캐너는 클라우드 분석이나 무거운 의존성이 필요한 경우가 많고, 설정 매니저는 보안과 토큰 비용을 보지 않습니다. `mcp-audit`은 아래 세 가지에 집중한 경량 1차 점검 CLI입니다:
+- **100% 오프라인 · 런타임 의존성 0개:** 기본 실행 시 **내 설정과 API 키를 외부로 단 1바이트도 보내지 않으며**(`--exact` 옵트인 시에만 Anthropic `count_tokens` API 호출), Python 3.11+ 표준 라이브러리만으로 1초 안에 실행됩니다.
+- **설치 전 사전 검진 (`check`):** 새 `npx`/`uvx` 서버나 원격 URL을 내 설정에 넣기 전에 토큰 비용·도구 권한 분포(`ToolAnnotations` + 휴리스틱)·포이즈닝 여부를 미리 X-Ray처럼 확인합니다.
+- **진단 → 수정 → 토글까지 원스톱 (10개 클라이언트):** 설정 감사(`scan`), 하드코딩 키 치환(`fix`), Claude·Cursor·VS Code·Codex·Zed의 무거운 서버 끄기/켜기(`disable`/`enable`), CI 차단(`action.yml`)을 한 도구에서 처리합니다.
 
 ## 설치
 
@@ -39,6 +42,10 @@ pip install mcp-audit-kit
 ## 사용법
 
 ```bash
+# 설치 전 사전 검진 (X-Ray): 설정에 넣기 전에 토큰 비용·권한·보안 위험 미리 확인
+mcp-audit check uvx mcp-server-fetch
+mcp-audit check --dry-run npx -y @playwright/mcp
+
 # 워크스페이스 + 내 PC에 설치된 AI 클라이언트들의 MCP 설정 전체 스캔
 mcp-audit scan
 
@@ -75,7 +82,7 @@ mcp-audit init
 ```
 
 > [!WARNING]
-> **`scan`은 100% 정적 분석**이라 어떤 서버 코드도 실행하지 않습니다. 반면 **`probe`(및 `scan --probe`)는 설정된 stdio 프로세스를 실제로 실행하거나 HTTP 엔드포인트에 접속합니다.** 기본값으로 stdio 프로브는 호스트 환경변수 유출을 막기 위해 최소 변수만 전달하며(필요 시 `--inherit-env`), HTTP 프로브는 리다이렉트를 차단합니다. 출처가 불분명한 서버에 바로 `probe`를 돌리지 마시고, 먼저 `mcp-audit probe --dry-run`으로 실행 대상을 확인하거나 신뢰하는 서버·격리된 샌드박스 안에서만 사용하세요.
+> **`scan`(및 `check --dry-run`)은 100% 정적 분석**이라 어떤 서버 코드도 실행하지 않습니다. 반면 **`probe`, `scan --probe`, `check`는 대상 stdio 프로세스를 실제로 실행하거나 HTTP 엔드포인트에 접속합니다.** 기본값으로 stdio 프로브는 호스트 환경변수 유출을 막기 위해 최소 변수만 전달하며(필요 시 `--inherit-env`), HTTP 프로브는 리다이렉트를 차단합니다. 출처가 불분명한 서버는 먼저 `--dry-run`으로 확인하고, 신뢰하는 서버나 격리된 샌드박스 안에서만 실행하세요.
 
 ### 실행 예시
 
@@ -118,7 +125,7 @@ Findings
 
 ![mcp-audit pipeline](docs/assets/pipeline-ko.svg)
 
-`mcp-audit`은 알려진 시크릿 형식(`ghp_***`, `****`)을 터미널, JSON, Markdown, SARIF, `discover`, `--dry-run` 출력에서 자동 마스킹합니다. 모든 비표준 형식을 100% 보장할 수는 없으므로 로그를 외부에 공유하기 전 한 번 더 확인하세요.
+`mcp-audit`은 알려진 시크릿 형식(`ghp_***`, `****`)을 터미널, JSON, Markdown, SARIF, `check`, `discover`, `--dry-run` 출력에서 자동 마스킹합니다. 모든 비표준 형식을 100% 보장할 수는 없으므로 로그를 외부에 공유하기 전 한 번 더 확인하세요.
 
 ## 실측 토큰 벤치마크 (공식/인기 MCP 서버 20종: Node 10종 + Python 10종)
 

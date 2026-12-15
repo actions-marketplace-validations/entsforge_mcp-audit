@@ -20,7 +20,10 @@ If you use **Claude Code, Cursor, VS Code, or Codex**, connecting several MCP se
 - **Hidden token bloat** — in clients that preload all tool schemas, every connected MCP server injects its tool definitions into your prompt on *every turn*, quietly eating up your context window.
 - **Silent tampering ("rug-pulls")** — an MCP server can later change its tool descriptions to sneak hidden instructions into your AI.
 
-**Where it fits:** `mcp-audit` is a **lightweight, offline-by-default first-pass linter and token profiler**—not a replacement for full enterprise security suites (such as `snyk-agent-scan` or `cisco-ai-defense/mcp-scanner`). It has **zero third-party dependencies**, **never sends configs or tool schemas off your machine by default** (the only optional network call is opt-in `--exact`, which sends probed tool schemas to Anthropic's `count_tokens` API), installs in under a second, and combines config linting with live token-budget & startup-latency checks in one CLI.
+**What makes `mcp-audit` different:** Most tools only cover one slice—enterprise scanners require cloud APIs or heavy dependencies, while config managers ignore security and token cost. `mcp-audit` stays a lightweight first-pass CLI focused on three things:
+- **100% offline & zero runtime dependencies:** Sends **0 bytes off your machine by default** (only opt-in `--exact` calls Anthropic's `count_tokens` API) and installs in under a second with Python 3.11+ stdlib only.
+- **Pre-install X-Ray (`check`):** Inspect any new `npx`/`uvx` command or remote MCP URL for token footprint, tool capability profile (`ToolAnnotations` + heuristics), and poisoning *before* adding it to your config.
+- **Audit → Fix → Toggle across 10 clients:** Scan configs (`scan`), migrate leaked keys to `${ENV_VAR}` (`fix`), disable heavy servers across Claude/Cursor/VS Code/Codex/Zed (`disable`/`enable`), and gate PRs in CI (`action.yml`).
 
 ## Install
 
@@ -39,6 +42,10 @@ pip install mcp-audit-kit
 ## Usage
 
 ```bash
+# Pre-install X-Ray: inspect a server's tokens, capabilities, and risks before adding it
+mcp-audit check uvx mcp-server-fetch
+mcp-audit check --dry-run npx -y @playwright/mcp
+
 # Scan workspace + user MCP configs across installed AI clients
 mcp-audit scan
 
@@ -75,7 +82,7 @@ mcp-audit init
 ```
 
 > [!WARNING]
-> **`scan` is 100% static** and never runs any server code. **`probe` (and `scan --probe`) actually spawns configured stdio processes and connects to HTTP endpoints.** By default, stdio probing isolates host environment variables (pass `--inherit-env` only if needed) and HTTP probing blocks redirects. Always preview with `mcp-audit probe --dry-run` first, and only run `probe` against servers you trust or inside a sandbox/container.
+> **`scan` (and `check --dry-run`) are 100% static** and never run any server code. **`probe`, `scan --probe`, and `check` actually spawn configured stdio processes and connect to HTTP endpoints.** By default, stdio probing isolates host environment variables (pass `--inherit-env` only if needed) and HTTP probing blocks redirects. Always preview with `--dry-run` first, and only run live probes against servers you trust or inside a sandbox/container.
 
 ### Example Output
 
@@ -118,7 +125,7 @@ Findings
 
 ![mcp-audit pipeline](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/pipeline-en.svg)
 
-`mcp-audit` redacts known secret formats (`ghp_***`, `****`) across terminal, JSON, Markdown, SARIF, `discover`, and `--dry-run` outputs. Redaction is best-effort—review logs before sharing them publicly.
+`mcp-audit` redacts known secret formats (`ghp_***`, `****`) across terminal, JSON, Markdown, SARIF, `check`, `discover`, and `--dry-run` outputs. Redaction is best-effort—review logs before sharing them publicly.
 
 ## Real-World Token Benchmark (20 Servers: 10 Node + 10 Python)
 
