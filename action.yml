@@ -151,21 +151,30 @@ runs:
         set -e
 
         if [[ "$INPUT_STEP_SUMMARY" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-          SUMMARY_ARGS=("$INPUT_COMMAND" "$INPUT_PATH" "--no-user" "--format" "markdown" "--fail-on" "none")
-          if [[ "$INPUT_NO_CONFIG" == "true" ]]; then
-            SUMMARY_ARGS+=("--no-config")
-          fi
-          if [[ -n "$INPUT_MAX_TOKENS" ]]; then
-            SUMMARY_ARGS+=("--max-total-tokens" "$INPUT_MAX_TOKENS")
-          fi
-          if (( ${#EXTRA_ARR[@]} > 0 )); then
-            SUMMARY_ARGS+=("${EXTRA_ARR[@]}")
-          fi
           set +e
           if [[ "$FMT" == "markdown" && -n "$OUT_FILE" && -f "$OUT_FILE" ]]; then
             cat "$OUT_FILE" >> "$GITHUB_STEP_SUMMARY"
-          else
+          elif [[ "$INPUT_COMMAND" == "scan" ]]; then
+            SUMMARY_ARGS=("scan" "$INPUT_PATH" "--no-user" "--format" "markdown" "--fail-on" "none")
+            if [[ "$INPUT_NO_CONFIG" == "true" ]]; then
+              SUMMARY_ARGS+=("--no-config")
+            fi
+            if [[ -n "$INPUT_MAX_TOKENS" ]]; then
+              SUMMARY_ARGS+=("--max-total-tokens" "$INPUT_MAX_TOKENS")
+            fi
+            if (( ${#EXTRA_ARR[@]} > 0 )); then
+              SUMMARY_ARGS+=("${EXTRA_ARR[@]}")
+            fi
             uvx "$PKG_SPEC" "${SUMMARY_ARGS[@]}" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          else
+            # Avoid spawning live MCP servers twice when command is `probe`
+            {
+              echo "## mcp-audit (${INPUT_COMMAND})"
+              echo ""
+              echo "- **Target:** \`${INPUT_PATH}\`"
+              echo "- **Exit code:** \`${CODE}\` (\`fail-on: ${INPUT_FAIL_ON}\`)"
+              echo "- Tip: set \`format: markdown\` and \`output: mcp-audit.md\` to embed the full live probe table in Step Summary without probing servers twice."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           set -e
         fi

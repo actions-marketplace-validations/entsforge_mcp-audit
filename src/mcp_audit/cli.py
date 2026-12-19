@@ -31,6 +31,7 @@ from mcp_audit.formatters import (
 from mcp_audit.models import AuditReport, ConfigFile, ProbeResult, ServerConfig, Severity
 from mcp_audit.probe import probe_server
 from mcp_audit.profiles import (
+    ProfileEntry,
     capture_profile_state,
     compute_budget_shrink,
     default_profiles_path,
@@ -1346,8 +1347,6 @@ def _run_profile_command(args: argparse.Namespace) -> int:
             except ValueError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 2
-            from mcp_audit.profiles import ProfileEntry
-
             kept_names = sorted({n for n, _ in plan.kept})
             disabled_all = sorted(
                 {n for n, _ in plan.to_disable}

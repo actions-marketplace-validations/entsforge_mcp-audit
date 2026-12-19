@@ -69,6 +69,11 @@ mcp-audit fix .mcp.json --no-user --apply
 mcp-audit disable excel
 mcp-audit enable excel
 
+# 작업 모드별 MCP 프리셋 저장/전환 및 토큰 예산 맞춤 자동 다이어트
+mcp-audit profile save coding
+mcp-audit profile use minimal --dry-run
+mcp-audit profile shrink --budget 6000 --keep filesystem --save-as slim
+
 # 저장해 둔 베이스라인과 비교해 툴 설명·스키마 몰래 변조(러그풀) 탐지
 mcp-audit probe .mcp.json --no-user --baseline .mcp-baseline.json
 
@@ -134,6 +139,7 @@ $ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --serve
 ![20 Popular MCP Servers Context-Token Benchmark](docs/assets/benchmark-20-servers.png)
 
 - **선로딩(최악) 기준:** 20개 서버 합산 **67,676 `o200k_base` 토큰**(`128k`의 `52.9%` / `200k`의 `33.8%`), `markitdown-mcp`(`74t`)와 `excel-mcp-server`(`13,834t`) 간 **187배 차이**. 지연 로딩(tool search) 클라이언트는 매 턴 더 적은 스키마를 싣습니다.
+- **`ToolAnnotations` 채택률 & 권한 분포:** **20개 중 14개 서버(70.0%, 228/277개 도구 82.3%)**가 공식 MCP `ToolAnnotations`를 제공하며 나머지 6개는 미제공입니다. 다만 서버 제작자마다 표기 엄격도가 크게 다릅니다(`playwright`는 18/25개 destructive 표기 vs `chrome-devtools`는 0/37개). 전체 277개 도구 중 고위험 63개(`shell_exec` 6개, `destructive` 59개 포함)·중위험 81개·저위험 133개로 집계되었습니다.
 - **오프라인 정확 측정 / Claude 실측:** 선택적 `[tiktoken]` extra 설치 후 `--tokenizer o200k_base`(API 키 없이 오프라인)를 쓰거나, Claude 정확 측정용 `--exact`(`ANTHROPIC_API_KEY` 필요, `api.anthropic.com`으로 전송) 옵션을 사용할 수 있습니다.
 - **`MA101` 평가 결과:** 자체 작성 라벨링 코퍼스([tests/corpus/ma101_corpus.json](tests/corpus/ma101_corpus.json)) 기준 **악성 15/15 탐지**, **까다로운 정상 0/10 오탐**, 위 **20개 실제 Node · Python 서버 277개 도구 0/277 오탐**.
 - 전체 20개 서버 비교표, 측정 방식, 고정 버전 설정([examples/benchmark_20.mcp.json](examples/benchmark_20.mcp.json)): [docs/BENCHMARK.md](docs/BENCHMARK.md).
@@ -240,7 +246,7 @@ jobs:
           upload-sarif: true
 ```
 
-> **CI 보안 참고:** GitHub Action은 기본적으로 정적 `scan`과 `--no-config`로 동작하며, `allow-probe: true`를 명시하지 않으면 라이브 `probe` 실행을 거부합니다. 신뢰할 수 없는 포크 PR이나 `pull_request_target`에서는 절대 `probe`를 켜지 마세요.
+> **CI 보안 참고:** GitHub Action은 기본적으로 정적 `scan`과 `--no-config`로 동작하며, 실행마다 `$GITHUB_STEP_SUMMARY`에 마크다운 요약표를 자동 출력합니다(`step-summary: true`). `allow-probe: true`를 명시하지 않으면 라이브 `probe`(및 `max-tokens` 예산 게이트) 실행을 거부합니다. 신뢰할 수 없는 포크 PR이나 `pull_request_target`에서는 절대 `probe`를 켜지 마세요.
 
 ## 로컬 개발
 
