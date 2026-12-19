@@ -1,11 +1,25 @@
 # Changelog
 
-[English](#050---2026-12-16) | [한국어](#한국어-변경-이력)
+[English](#060---2026-12-19) | [한국어](#한국어-변경-이력)
 
 All notable changes to `mcp-audit` will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.6.0] - 2026-12-19
+
+### Added
+- **Task Presets & Token-Budget Auto-Shrink (`mcp-audit profile`)**:
+  - `mcp-audit profile save <name>`, `list`, `use <name>` (`--dry-run`, `--strict`, `.bak` backups, Zed `"enabled"` support), and `delete <name>` to switch MCP server bundles across discovered client configs in one command.
+  - `mcp-audit profile shrink --budget <tokens>` (`--keep`, `--apply`, `--save-as`, optional `--tokenizer`): live-probes active servers and recommends or applies the minimal set of heaviest disables to fit inside your context-token budget (secret-redacted dry-run by default).
+- **GitHub Action Step Summary & Token Budget Gate (`action.yml`)**:
+  - Added `step-summary: true` (on by default) to render a Markdown audit summary table directly into `$GITHUB_STEP_SUMMARY` without double-spawning servers during `probe`.
+  - Added `max-tokens` input (`--max-total-tokens`) while keeping the `allow-probe` security gate and 40-char commit SHA pinning intact.
+- **20-Server `ToolAnnotations` Adoption & Capability Breakdown (`docs/BENCHMARK.md`)**: Measured all 20 real npm/PyPI MCP servers (277 tools) on Ubuntu CI — 14/20 servers (70.0%, 228/277 tools 82.3%) publish `ToolAnnotations`, 6/20 publish none, with 63 high-risk (6 `shell_exec`, 59 `destructive`), 81 medium-risk, and 133 low-risk tools.
+
+### Improved
+- **Unified multi-server state planner (`fixer.py`)**: Extracted `plan_server_states()` so multi-server enable/disable transitions produce a single atomic patch & backup per config file (`plan_server_toggle()` now delegates to it).
 
 ## [0.5.0] - 2026-12-16
 
@@ -58,6 +72,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## 한국어 변경 이력
+
+### [0.6.0] - 2026-12-19
+
+#### 추가
+- **작업 모드별 프리셋 & 토큰 예산 자동 다이어트 (`mcp-audit profile`)**:
+  - `mcp-audit profile save <name>`, `list`, `use <name>` (`--dry-run`, `--strict`, `.bak` 백업, Zed `"enabled"` 지원), `delete <name>`으로 여러 클라이언트의 MCP 활성 묶음을 한 명령으로 전환합니다.
+  - `mcp-audit profile shrink --budget <tokens>` (`--keep`, `--apply`, `--save-as`, 선택 `--tokenizer`): 활성 서버를 라이브 프로브해 지정한 토큰 예산 안에 들어오도록 가장 무거운 서버부터 비활성화하는 조합을 자동 추천·적용합니다 (기본 시크릿 마스킹 dry-run).
+- **GitHub Action Step Summary & 토큰 예산 게이트 (`action.yml`)**:
+  - `step-summary: true`(기본 활성)로 CI 실행마다 `$GITHUB_STEP_SUMMARY`에 마크다운 요약표를 자동 출력하며, `probe` 시 서버를 두 번 띄우지 않도록 최적화했습니다.
+  - `max-tokens` 입력(`--max-total-tokens`)을 추가하면서 `allow-probe` 보안 게이트와 40자리 커밋 SHA 고정은 그대로 유지했습니다.
+- **20종 실서버 `ToolAnnotations` 채택률 & 권한 분포 실측 (`docs/BENCHMARK.md`)**: Ubuntu CI에서 실제 npm/PyPI MCP 서버 20종(277개 도구)을 실측해 14/20 서버(70.0%, 228/277 도구 82.3%)의 어노테이션 채택률과 고위험 63(`shell_exec` 6, `destructive` 59)·중위험 81·저위험 133 분포를 공개했습니다.
+
+#### 개선
+- **다중 서버 상태 플래너 공용화 (`fixer.py`)**: `plan_server_states()`로 추출해 한 설정 파일에서 여러 서버를 동시에 켜고 끌 때도 단일 패치·단일 백업으로 깔끔하게 처리합니다.
 
 ### [0.5.0] - 2026-12-16
 
