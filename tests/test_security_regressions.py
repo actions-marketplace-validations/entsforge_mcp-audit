@@ -869,6 +869,9 @@ def test_v030_rounding_consistency_and_action_yml_hygiene() -> None:
     assert "branding:" in text
     assert f"default: '{__version__}'" in text
     assert "allow-probe:" in text
+    assert "step-summary:" in text
+    assert "max-tokens:" in text
+    assert "GITHUB_STEP_SUMMARY" in text
     # Every upstream action must be pinned to a 40-char commit SHA (no floating @vN tags)
     assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86" in text
     assert "github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063" in text

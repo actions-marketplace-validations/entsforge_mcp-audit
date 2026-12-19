@@ -39,10 +39,18 @@ inputs:
     description: 'Automatically upload SARIF output to GitHub Code Scanning (requires security-events: write).'
     required: false
     default: 'false'
+  step-summary:
+    description: 'Write a Markdown summary table to GitHub Actions Step Summary ($GITHUB_STEP_SUMMARY) when running in GitHub Actions (true/false).'
+    required: false
+    default: 'true'
+  max-tokens:
+    description: 'Optional total MCP tool-schema token budget threshold (passed as --max-total-tokens when probing).'
+    required: false
+    default: ''
   version:
     description: 'Pinned mcp-audit-kit version from PyPI.'
     required: false
-    default: '0.5.0'
+    default: '0.6.0'
   extra-args:
     description: 'Optional additional CLI flags (e.g. --sort tokens --timeout 20).'
     required: false
@@ -74,6 +82,8 @@ runs:
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_NO_CONFIG: ${{ inputs.no-config }}
         INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        INPUT_STEP_SUMMARY: ${{ inputs.step-summary }}
+        INPUT_MAX_TOKENS: ${{ inputs.max-tokens }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
       run: |
@@ -123,6 +133,13 @@ runs:
         if [[ -n "$OUT_FILE" ]]; then
           ARGS+=("--output" "$OUT_FILE")
         fi
+        if [[ -n "$INPUT_MAX_TOKENS" ]]; then
+          if ! [[ "$INPUT_MAX_TOKENS" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid max-tokens '$INPUT_MAX_TOKENS'. Expected a non-negative integer."
+            exit 2
+          fi
+          ARGS+=("--max-total-tokens" "$INPUT_MAX_TOKENS")
+        fi
         if (( ${#EXTRA_ARR[@]} > 0 )); then
           ARGS+=("${EXTRA_ARR[@]}")
         fi
@@ -132,6 +149,35 @@ runs:
         uvx "$PKG_SPEC" "${ARGS[@]}"
         CODE=$?
         set -e
+
+        if [[ "$INPUT_STEP_SUMMARY" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          set +e
+          if [[ "$FMT" == "markdown" && -n "$OUT_FILE" && -f "$OUT_FILE" ]]; then
+            cat "$OUT_FILE" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$INPUT_COMMAND" == "scan" ]]; then
+            SUMMARY_ARGS=("scan" "$INPUT_PATH" "--no-user" "--format" "markdown" "--fail-on" "none")
+            if [[ "$INPUT_NO_CONFIG" == "true" ]]; then
+              SUMMARY_ARGS+=("--no-config")
+            fi
+            if [[ -n "$INPUT_MAX_TOKENS" ]]; then
+              SUMMARY_ARGS+=("--max-total-tokens" "$INPUT_MAX_TOKENS")
+            fi
+            if (( ${#EXTRA_ARR[@]} > 0 )); then
+              SUMMARY_ARGS+=("${EXTRA_ARR[@]}")
+            fi
+            uvx "$PKG_SPEC" "${SUMMARY_ARGS[@]}" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          else
+            # Avoid spawning live MCP servers twice when command is `probe`
+            {
+              echo "## mcp-audit (${INPUT_COMMAND})"
+              echo ""
+              echo "- **Target:** \`${INPUT_PATH}\`"
+              echo "- **Exit code:** \`${CODE}\` (\`fail-on: ${INPUT_FAIL_ON}\`)"
+              echo "- Tip: set \`format: markdown\` and \`output: mcp-audit.md\` to embed the full live probe table in Step Summary without probing servers twice."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          set -e
+        fi
 
         echo "exit-code=${CODE}" >> "$GITHUB_OUTPUT"
         echo "report-file=${OUT_FILE}" >> "$GITHUB_OUTPUT"

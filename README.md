@@ -69,6 +69,11 @@ mcp-audit fix .mcp.json --no-user --apply
 mcp-audit disable excel
 mcp-audit enable excel
 
+# Save & switch task presets across clients, or auto-shrink active servers to fit a token budget
+mcp-audit profile save coding
+mcp-audit profile use minimal --dry-run
+mcp-audit profile shrink --budget 6000 --keep filesystem --save-as slim
+
 # Catch silent tool description/schema mutations (rug-pulls) against baseline
 mcp-audit probe .mcp.json --no-user --baseline .mcp-baseline.json
 
@@ -94,7 +99,7 @@ mcp-audit init
 ```text
 $ mcp-audit probe examples/sample.mcp.json --no-user --server demo-clean --server demo-poisoned --sort tokens
 
-╭─ mcp-audit v0.5.0 ──────────────────────── MCP Security & Token Budget Auditor ─╮
+╭─ mcp-audit v0.6.0 ──────────────────────── MCP Security & Token Budget Auditor ─╮
 │ Configs: 1 · Servers: 2 · Findings: 1 · Schema tokens: ~189 (0.1% of 128k, est) │
 │ CRITICAL: 0   HIGH: 1   MEDIUM: 0   LOW: 0   INFO: 0                            │
 ╰─────────────────────────────────────────────────────────────────────────────────╯
@@ -134,6 +139,7 @@ We probed **20 real npm & PyPI MCP servers** (277 tools total, [reproducible Ubu
 ![20 Popular MCP Servers Context-Token Benchmark](https://raw.githubusercontent.com/entsforge/mcp-audit/main/docs/assets/benchmark-20-servers.png)
 
 - **Eager-loading worst case:** All 20 servers combined inject **67,676 `o200k_base` tokens** (`52.9%` of 128k / `33.8%` of 200k), with a **187× spread** from `markitdown-mcp` (`74t`) to `excel-mcp-server` (`13,834t`). Clients with deferred/lazy tool search load fewer schemas per turn.
+- **`ToolAnnotations` adoption & capabilities:** **14/20 servers (70.0%; 228/277 tools, 82.3%)** publish official MCP `ToolAnnotations`, while 6/20 publish none—and strictness varies sharply between authors (`playwright` marks 18/25 destructive vs `chrome-devtools` 0/37). Across all 277 tools: 63 high-risk (incl. 6 `shell_exec`, 59 `destructive`), 81 medium-risk, 133 low-risk.
 - **Exact offline or Claude counts:** Pass `--tokenizer o200k_base` with the optional `[tiktoken]` extra (offline, no API key), or opt-in `--exact` with `ANTHROPIC_API_KEY` (sends probed schemas to `api.anthropic.com`).
 - **`MA101` evaluation:** **15/15** recall on our self-authored labeled corpus ([tests/corpus/ma101_corpus.json](https://github.com/entsforge/mcp-audit/blob/main/tests/corpus/ma101_corpus.json)), **0/10** benign corpus FPs, and **0/277** FPs across all 20 real Node & Python servers.
 - Full 20-server table, methodology, and pinned config ([examples/benchmark_20.mcp.json](https://github.com/entsforge/mcp-audit/blob/main/examples/benchmark_20.mcp.json)): [docs/BENCHMARK.md](https://github.com/entsforge/mcp-audit/blob/main/docs/BENCHMARK.md).
@@ -216,7 +222,7 @@ context_window = 128000
 ```yaml
 repos:
   - repo: https://github.com/entsforge/mcp-audit
-    rev: v0.5.0
+    rev: v0.6.0
     hooks:
       - id: mcp-audit
 ```
@@ -234,13 +240,13 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-      - uses: entsforge/mcp-audit@v0.5.0
+      - uses: entsforge/mcp-audit@v0.6.0
         with:
           fail-on: high
           upload-sarif: true
 ```
 
-> **CI Security Note:** The GitHub Action defaults to static `scan` with `--no-config`. Live `probe` is blocked unless `allow-probe: true` is explicitly set—never enable `probe` on untrusted fork PRs or `pull_request_target` workflows.
+> **CI Security Note:** The GitHub Action defaults to static `scan` with `--no-config` and automatically posts a Markdown summary table to `$GITHUB_STEP_SUMMARY` (`step-summary: true`). Live `probe` (and optional `max-tokens` budget gating) is blocked unless `allow-probe: true` is explicitly set—never enable `probe` on untrusted fork PRs or `pull_request_target` workflows.
 
 ## Development
 

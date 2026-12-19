@@ -2,7 +2,7 @@
 
 How much of your LLM context window do popular MCP servers consume **in the worst case (eager-loading clients that preload every tool schema before prompt #1)**?
 
-Measured live on GitHub Actions (`ubuntu-latest`, [reproducible CI run #49549791601](https://github.com/entsforge/mcp-audit/actions/runs/49549791601)) via JSON-RPC `initialize` + `tools/list` across **20 real npm & PyPI MCP servers (277 total tools)**, cross-checked against exact `tiktoken` (`o200k_base` and `cl100k_base`).
+Measured live on GitHub Actions (`ubuntu-latest`, [reproducible CI run #50451451542](https://github.com/entsforge/mcp-audit/actions/runs/50451451542)) via JSON-RPC `initialize` + `tools/list` across **20 real npm & PyPI MCP servers (277 total tools)**, cross-checked against exact `tiktoken` (`o200k_base` and `cl100k_base`) and classified for MCP `ToolAnnotations` adoption and capabilities.
 
 ![20 Popular MCP Servers Context-Token Benchmark](assets/benchmark-20-servers.png)
 
@@ -42,6 +42,38 @@ Measured live on GitHub Actions (`ubuntu-latest`, [reproducible CI run #49549791
    - Need offline exact BPE counts without an API key? Install the optional extra (`pip install 'mcp-audit-kit[tiktoken]'`) and pass `--tokenizer o200k_base` or `cl100k_base`.
    - Need exact Claude counts? Pass opt-in `--exact` with `ANTHROPIC_API_KEY` (sends probed tool schemas to `api.anthropic.com`).
 5. **`MA101` evaluation (self-authored corpus recall + 277 real tools):** On our **self-authored** labeled corpus ([tests/corpus/ma101_corpus.json](../tests/corpus/ma101_corpus.json)—not an independent third-party benchmark), `MA101` catches **15/15** labeled poisoning cases with **0/10** false positives on tricky benign tool descriptions and **0/277** false positives across all 20 real Node & Python servers above.
+
+## `ToolAnnotations` Adoption & Capability Breakdown (20 Servers / 277 Tools)
+
+Measured in the same live run ([CI run #50451451542](https://github.com/entsforge/mcp-audit/actions/runs/50451451542)) using `mcp-audit`'s `capabilities.py` classifier (official MCP `ToolAnnotations` first, word-boundary heuristics second):
+
+- **All-or-nothing `ToolAnnotations` adoption:** **14 / 20 servers (70.0%)** publish `ToolAnnotations` on **100%** of their tools (**228 / 277 tools, 82.3%**); the remaining **6 / 20 servers (30.0%)** publish none (`github`, `aws-terraform`, `aws-docs`, `aws-cdk`, `duckduckgo`, `markitdown`).
+- **Risk distribution across 277 tools:** **63 high-risk (22.7%)**, **81 medium-risk (29.2%)**, **133 low-risk (48.0%)** — with **6 `shell_exec`** tools (`desktop-commander` 3, `aws-terraform` 2, `playwright` 1), **59 `destructive`**, **20 `file_write`**, **92 `network`**, and **135 `read_only`** tags (a tool can carry multiple tags, e.g., `network` + `read_only`).
+- **Author annotation consistency caveat:** Even when two servers do similar work, annotation strictness varies sharply—`@playwright/mcp` sets `destructiveHint: true` on 18/25 tools, while `chrome-devtools-mcp` sets `destructiveHint` on 0/37 tools. Treat `ToolAnnotations` as a helpful signal, not a security guarantee.
+
+| Server | Runner | Tools | `ToolAnnotations` | High / Med / Low | `shell_exec` | `destructive` | `file_write` | `network` | `read_only` |
+| --- | :---: | ---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| `excel` | `uvx` | 46 | **46/46** | 25 / 5 / 16 | 0 | 25 | 8 | 0 | 8 |
+| `desktop-commander` | `npx` | 25 | **25/25** | 11 / 2 / 12 | 3 | 9 | 5 | 4 | 11 |
+| `chrome-devtools` | `npx` | 37 | **37/37** | 0 / 7 / 30 | 0 | 0 | 0 | 7 | 11 |
+| `playwright` | `npx` | 25 | **25/25** | 18 / 7 / 0 | 1 | 18 | 0 | 25 | 7 |
+| `arxiv` | `uvx` | 19 | **19/19** | 1 / 9 / 9 | 0 | 1 | 0 | 9 | 11 |
+| `github` | `npx` | 26 | 0/26 | 0 / 15 / 11 | 0 | 0 | 1 | 14 | 14 |
+| `aws-docs` | `uvx` | 5 | 0/5 | 0 / 4 / 1 | 0 | 0 | 0 | 4 | 4 |
+| `aws-terraform` | `uvx` | 7 | 0/7 | 2 / 1 / 4 | 2 | 0 | 0 | 1 | 4 |
+| `filesystem` | `npx` | 16 | **16/16** | 3 / 3 / 10 | 0 | 3 | 6 | 0 | 10 |
+| `repomix` | `npx` | 6 | **6/6** | 0 / 1 / 5 | 0 | 0 | 0 | 1 | 5 |
+| `everything` | `npx` | 16 | **16/16** | 0 / 1 / 15 | 0 | 0 | 0 | 1 | 13 |
+| `memory` | `npx` | 9 | **9/9** | 3 / 0 / 6 | 0 | 3 | 0 | 0 | 3 |
+| `wikipedia` | `uvx` | 22 | **22/22** | 0 / 22 / 0 | 0 | 0 | 0 | 22 | 22 |
+| `aws-cdk` | `uvx` | 7 | 0/7 | 0 / 0 / 7 | 0 | 0 | 0 | 0 | 4 |
+| `context7` | `npx` | 2 | **2/2** | 0 / 2 / 0 | 0 | 0 | 0 | 2 | 2 |
+| `duckduckgo` | `uvx` | 3 | 0/3 | 0 / 1 / 2 | 0 | 0 | 0 | 1 | 2 |
+| `time` | `uvx` | 3 | **3/3** | 0 / 0 / 3 | 0 | 0 | 0 | 0 | 3 |
+| `sequential-thinking` | `npx` | 1 | **1/1** | 0 / 0 / 1 | 0 | 0 | 0 | 0 | 0 |
+| `fetch` | `uvx` | 1 | **1/1** | 0 / 1 / 0 | 0 | 0 | 0 | 1 | 1 |
+| `markitdown` | `uvx` | 1 | 0/1 | 0 / 0 / 1 | 0 | 0 | 0 | 0 | 0 |
+| **Total** | — | **277** | **228/277 (82.3%)** | **63 / 81 / 133** | **6** | **59** | **20** | **92** | **135** |
 
 ## Reproduce Locally
 
