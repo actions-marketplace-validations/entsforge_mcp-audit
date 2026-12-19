@@ -30,6 +30,15 @@ from mcp_audit.formatters import (
 )
 from mcp_audit.models import AuditReport, ConfigFile, ProbeResult, ServerConfig, Severity
 from mcp_audit.probe import probe_server
+from mcp_audit.profiles import (
+    capture_profile_state,
+    compute_budget_shrink,
+    default_profiles_path,
+    load_profiles,
+    plan_profile_apply,
+    save_profiles,
+    validate_profile_name,
+)
 from mcp_audit.rules import (
     AuditPolicy,
     evaluate_probe_results,
@@ -434,6 +443,131 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Skip creating .bak backup files when writing changes.",
         )
+
+    # profile (save / list / use / delete / shrink)
+    p_prof = subparsers.add_parser(
+        "profile",
+        help="Save/switch MCP server presets across clients or shrink servers to fit a token budget.",
+    )
+    prof_sub = p_prof.add_subparsers(dest="profile_action")
+
+    def _add_profile_common(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument(
+            "--file",
+            dest="profile_file",
+            type=Path,
+            default=None,
+            help="Path to profiles JSON store (default: ~/.config/mcp-audit/profiles.json).",
+        )
+        sp.add_argument(
+            "--path",
+            action="append",
+            dest="paths",
+            type=Path,
+            default=[],
+            help="Optional config file(s) or directory(ies) to target (defaults to auto-discovery).",
+        )
+        sp.add_argument("--no-user", action="store_true", help="Skip user-level global configs.")
+
+    p_psave = prof_sub.add_parser("save", help="Save current enabled/disabled MCP servers as a named profile.")
+    p_psave.add_argument("name", help="Profile name (e.g. coding, web-debug, minimal).")
+    p_psave.add_argument("-d", "--description", default="", help="Optional description for the profile.")
+    _add_profile_common(p_psave)
+
+    p_plist = prof_sub.add_parser("list", help="List saved MCP server profiles.")
+    p_plist.add_argument(
+        "--file",
+        dest="profile_file",
+        type=Path,
+        default=None,
+        help="Path to profiles JSON store (default: ~/.config/mcp-audit/profiles.json).",
+    )
+    p_plist.add_argument("--format", choices=("table", "json"), default="table", help="Output format.")
+
+    p_puse = prof_sub.add_parser("use", help="Switch discovered client configs to a saved profile.")
+    p_puse.add_argument("name", help="Saved profile name to activate.")
+    _add_profile_common(p_puse)
+    p_puse.add_argument(
+        "--strict",
+        action="store_true",
+        help="Also disable any discovered server not listed in the profile's enabled list.",
+    )
+    p_puse.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview redacted unified diff without modifying config files.",
+    )
+    p_puse.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="Skip creating .bak backup files when writing changes.",
+    )
+
+    p_pdel = prof_sub.add_parser("delete", help="Delete a saved profile.")
+    p_pdel.add_argument("name", help="Profile name to delete.")
+    p_pdel.add_argument(
+        "--file",
+        dest="profile_file",
+        type=Path,
+        default=None,
+        help="Path to profiles JSON store (default: ~/.config/mcp-audit/profiles.json).",
+    )
+
+    p_pshrink = prof_sub.add_parser(
+        "shrink",
+        help="Live-probe active servers and recommend/apply the heaviest disables to fit a token budget.",
+    )
+    p_pshrink.add_argument(
+        "--budget",
+        type=int,
+        required=True,
+        help="Target maximum combined MCP tool-schema token budget (e.g. 6000).",
+    )
+    p_pshrink.add_argument(
+        "--keep",
+        action="append",
+        default=[],
+        metavar="SERVER",
+        help="Server name that must NOT be disabled (repeatable).",
+    )
+    p_pshrink.add_argument(
+        "--path",
+        action="append",
+        dest="paths",
+        type=Path,
+        default=[],
+        help="Optional config file(s) or directory(ies) to target (defaults to auto-discovery).",
+    )
+    p_pshrink.add_argument("--no-user", action="store_true", help="Skip user-level global configs.")
+    p_pshrink.add_argument("--timeout", type=float, default=12.0, help="Per-server probe timeout (default: 12.0s).")
+    p_pshrink.add_argument("-j", "--jobs", type=int, default=4, help="Concurrent probe workers (default: 4).")
+    p_pshrink.add_argument("--inherit-env", action="store_true", help="Pass full host env to probed stdio servers.")
+    p_pshrink.add_argument(
+        "--tokenizer",
+        choices=("estimate", "o200k_base", "cl100k_base"),
+        default="estimate",
+        help="Offline token counting backend (default: estimate; optional [tiktoken]).",
+    )
+    p_pshrink.add_argument(
+        "--apply",
+        action="store_true",
+        help="Disable recommended servers in config files (default: dry-run preview only).",
+    )
+    p_pshrink.add_argument("--no-backup", action="store_true", help="Skip .bak backups when --apply is set.")
+    p_pshrink.add_argument(
+        "--save-as",
+        default=None,
+        metavar="NAME",
+        help="Optionally save the resulting server set as a named profile.",
+    )
+    p_pshrink.add_argument(
+        "--file",
+        dest="profile_file",
+        type=Path,
+        default=None,
+        help="Path to profiles JSON store used with --save-as.",
+    )
+    p_pshrink.add_argument("--format", choices=("table", "json"), default="table", help="Output format.")
 
     return parser
 
@@ -1016,6 +1150,286 @@ def _run_check_command(args: argparse.Namespace) -> int:
     return 1 if report.has_failure(args.fail_on) else 0
 
 
+def _run_profile_command(args: argparse.Namespace) -> int:
+    action = getattr(args, "profile_action", None)
+    if not action:
+        print(
+            "Usage: mcp-audit profile {save|list|use|delete|shrink} ... (run `mcp-audit profile -h` for help)",
+            file=sys.stderr,
+        )
+        return 2
+
+    store_path: Path = args.profile_file or default_profiles_path()
+
+    if action == "list":
+        try:
+            profiles = load_profiles(store_path)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if args.format == "json":
+            print(
+                json.dumps(
+                    {
+                        "profiles_file": str(store_path),
+                        "profiles": {k: v.to_dict() for k, v in profiles.items()},
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        if not profiles:
+            print(f"No saved profiles found in {store_path}.")
+            print("Create one with: mcp-audit profile save <name>")
+            return 0
+        print(f"Saved MCP Profiles ({len(profiles)}) — {store_path}\n")
+        for name, entry in profiles.items():
+            desc = f" — {entry.description}" if entry.description else ""
+            print(f"  {name}{desc}")
+            print(f"    enabled ({len(entry.enabled)}):  {', '.join(entry.enabled) or '(none)'}")
+            print(f"    disabled ({len(entry.disabled)}): {', '.join(entry.disabled) or '(none)'}")
+        return 0
+
+    if action == "delete":
+        try:
+            profiles = load_profiles(store_path)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if args.name not in profiles:
+            print(f"Profile `{args.name}` not found in {store_path}.", file=sys.stderr)
+            return 1
+        del profiles[args.name]
+        save_profiles(store_path, profiles)
+        print(f"Deleted profile `{args.name}` from {store_path}")
+        return 0
+
+    if action == "save":
+        try:
+            valid_name = validate_profile_name(args.name)
+            profiles = load_profiles(store_path)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        configs = discover_configs(paths=args.paths or None, include_user=not args.no_user)
+        if not configs:
+            print("No MCP configuration files found.", file=sys.stderr)
+            return 1
+        entry = capture_profile_state(configs, valid_name, description=args.description)
+        profiles[valid_name] = entry
+        save_profiles(store_path, profiles)
+        print(
+            f"Saved profile `{valid_name}` to {store_path} "
+            f"(enabled: {len(entry.enabled)}, disabled: {len(entry.disabled)})"
+        )
+        return 0
+
+    if action == "use":
+        try:
+            profiles = load_profiles(store_path)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if args.name not in profiles:
+            available = ", ".join(sorted(profiles)) or "(none)"
+            print(
+                f"Profile `{args.name}` not found in {store_path}. Available: {available}",
+                file=sys.stderr,
+            )
+            return 1
+        configs = discover_configs(paths=args.paths or None, include_user=not args.no_user)
+        if not configs:
+            print("No MCP configuration files found.", file=sys.stderr)
+            return 1
+
+        patches = plan_profile_apply(configs, profiles[args.name], strict=bool(args.strict))
+        actionable = [p for p in patches if p.changes and not p.skipped_reason]
+        skipped = [p for p in patches if p.skipped_reason]
+        for sp in skipped:
+            print(f"Skipped {sp.path}: {sp.skipped_reason}", file=sys.stderr)
+
+        if not actionable:
+            print(f"Configs already match profile `{args.name}` (no changes needed).")
+            return 0
+
+        if args.dry_run:
+            for patch in actionable:
+                print(patch.unified_diff())
+                print("")
+            print(f"Dry run: applying profile `{args.name}` would update {len(actionable)} file(s).")
+            return 0
+
+        written = apply_patches(actionable, backup=not args.no_backup)
+        for patch, (path, bak) in zip(actionable, written, strict=True):
+            summary = ", ".join(f"{c.server_name}->{c.new_value}" for c in patch.changes)
+            bak_note = f" (backup: {bak.name})" if bak else ""
+            print(f"Applied profile `{args.name}` to {path}: [{summary}]{bak_note}")
+        return 0
+
+    if action == "shrink":
+        if args.budget < 0:
+            print("Error: --budget must be a non-negative integer.", file=sys.stderr)
+            return 2
+
+        tiktoken_enc = None
+        if args.tokenizer != "estimate":
+            try:
+                tiktoken_enc = load_tiktoken_encoding(args.tokenizer)
+            except RuntimeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+
+        if args.save_as:
+            try:
+                validate_profile_name(args.save_as)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+
+        configs = discover_configs(paths=args.paths or None, include_user=not args.no_user)
+        if not configs:
+            print("No MCP configuration files found.", file=sys.stderr)
+            return 1
+
+        targets = [
+            srv
+            for cfg in configs
+            if not cfg.parse_error
+            for srv in cfg.servers
+            if not srv.disabled
+        ]
+        if not targets:
+            print("No enabled MCP servers to probe.")
+            return 0
+
+        max_workers = max(1, int(args.jobs))
+        if len(targets) > 1 and max_workers > 1:
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+                probes = list(
+                    pool.map(
+                        lambda s: probe_server(s, timeout=args.timeout, inherit_env=args.inherit_env),
+                        targets,
+                    )
+                )
+        else:
+            probes = [
+                probe_server(srv, timeout=args.timeout, inherit_env=args.inherit_env)
+                for srv in targets
+            ]
+
+        if tiktoken_enc is not None:
+            for p in probes:
+                if p.ok and p.tools:
+                    srv_total, per_tool = count_tiktoken_tool_tokens(p.tools, encoding_obj=tiktoken_enc)
+                    for tool, tok in zip(p.tools, per_tool, strict=True):
+                        tool.estimated_tokens = tok
+                    p.total_schema_tokens = srv_total
+
+        plan = compute_budget_shrink(
+            probes,
+            budget_tokens=args.budget,
+            keep_servers=set(args.keep),
+        )
+        disable_names = [n for n, _ in plan.to_disable]
+        patches = plan_server_toggle(configs, disable_names, disable=True) if disable_names else []
+        actionable = [p for p in patches if p.changes and not p.skipped_reason]
+
+        applied_files: list[str] = []
+        if args.apply and actionable:
+            written = apply_patches(actionable, backup=not args.no_backup)
+            applied_files = [str(path) for path, _ in written]
+
+        if args.save_as:
+            try:
+                profiles = load_profiles(store_path)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            from mcp_audit.profiles import ProfileEntry
+
+            kept_names = sorted({n for n, _ in plan.kept})
+            disabled_all = sorted(
+                {n for n, _ in plan.to_disable}
+                | {
+                    s.name.split(" (", 1)[0]
+                    for c in configs
+                    if not c.parse_error
+                    for s in c.servers
+                    if s.disabled
+                }
+            )
+            profiles[args.save_as] = ProfileEntry(
+                name=args.save_as,
+                enabled=kept_names,
+                disabled=[d for d in disabled_all if d not in kept_names],
+                description=f"Auto-shrunk to <= {args.budget:,} tokens",
+                updated_at=capture_profile_state(configs, args.save_as).updated_at,
+            )
+            save_profiles(store_path, profiles)
+
+        if args.format == "json":
+            print(
+                json.dumps(
+                    {
+                        **plan.to_dict(),
+                        "applied": bool(args.apply),
+                        "updated_files": applied_files,
+                        "saved_profile": args.save_as,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0 if plan.budget_met else 1
+
+        prefix = "" if tiktoken_enc is not None else "~"
+        print(
+            f"Token Budget Shrink Plan (target: <= {args.budget:,} tokens)\n"
+            f"  Current active overhead:   {prefix}{plan.current_tokens:,} tokens\n"
+            f"  Projected after disables:  {prefix}{plan.projected_tokens:,} tokens "
+            f"(saves {prefix}{plan.saved_tokens:,}t)"
+        )
+        if not plan.to_disable:
+            if plan.budget_met:
+                print("  Status: Already within budget (no servers need to be disabled).")
+            else:
+                print("  Status: Budget cannot be met without disabling pinned --keep servers.")
+            return 0 if plan.budget_met else 1
+
+        print("\n  Recommended to disable:")
+        for name, tok in plan.to_disable:
+            print(f"    - {name:<22} (-{prefix}{tok:,}t)")
+        if plan.kept:
+            print("\n  Kept active:")
+            for name, tok in plan.kept:
+                pin = " [pinned]" if name in plan.pinned_kept else ""
+                print(f"    + {name:<22} ({prefix}{tok:,}t){pin}")
+
+        if args.apply:
+            for p_str in applied_files:
+                print(f"\nUpdated {p_str}")
+        else:
+            for patch in actionable:
+                diff = patch.unified_diff()
+                if diff:
+                    print("\n" + diff)
+            print("\nDry run: re-run with --apply to disable the recommended server(s) (creates .bak backups).")
+
+        if args.save_as:
+            print(f"Saved shrunk profile `{args.save_as}` to {store_path}")
+        if not plan.budget_met:
+            print(
+                f"Warning: Projected total ({plan.projected_tokens:,}t) still exceeds budget ({args.budget:,}t) "
+                "due to pinned --keep servers.",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -1027,6 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
         "scan",
         "probe",
         "check",
+        "profile",
         "discover",
         "rules",
         "init",
@@ -1075,6 +1490,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "check":
         return _run_check_command(args)
+
+    if args.command == "profile":
+        return _run_profile_command(args)
 
     if args.command == "probe":
         return _run_audit_command(args, run_probe=True)

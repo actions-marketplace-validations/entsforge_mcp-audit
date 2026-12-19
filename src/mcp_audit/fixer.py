@@ -263,14 +263,19 @@ def plan_secret_fixes(
     return patches
 
 
-def plan_server_toggle(
+def plan_server_states(
     configs: list[ConfigFile],
-    server_names: list[str],
-    *,
-    disable: bool,
+    desired_disabled: dict[str, bool],
 ) -> list[FilePatch]:
-    """Plan enabling or disabling named MCP server(s) across discovered JSON config files."""
-    wanted = {s.strip() for s in server_names if s.strip()}
+    """Plan per-server enable/disable transitions across discovered JSON config files.
+
+    `desired_disabled` maps server name -> True (disable) or False (enable).
+    Produces at most one FilePatch per config file even when toggling multiple servers.
+    """
+    normalized = {k.strip(): bool(v) for k, v in desired_disabled.items() if k.strip()}
+    if not normalized:
+        return []
+
     patches: list[FilePatch] = []
     seen_paths: set[Path] = set()
 
@@ -282,7 +287,7 @@ def plan_server_toggle(
 
         data, had_comments, skip_reason = _load_json_config(cfg.path)
         if skip_reason is not None or data is None:
-            if any(s.name in wanted for s in cfg.servers):
+            if any(s.name in normalized or s.name.split(" (", 1)[0] in normalized for s in cfg.servers):
                 patches.append(FilePatch(path=cfg.path, client=cfg.client, skipped_reason=skip_reason))
             continue
 
@@ -292,7 +297,11 @@ def plan_server_toggle(
 
         for container_kind, srv_name, entry in _iter_mutable_server_entries(updated_data):
             base_name = srv_name.split(" (", 1)[0]
-            if srv_name not in wanted and base_name not in wanted:
+            if srv_name in normalized:
+                disable = normalized[srv_name]
+            elif base_name in normalized:
+                disable = normalized[base_name]
+            else:
                 continue
 
             if container_kind == "context_servers":
@@ -358,6 +367,17 @@ def plan_server_toggle(
             )
 
     return patches
+
+
+def plan_server_toggle(
+    configs: list[ConfigFile],
+    server_names: list[str],
+    *,
+    disable: bool,
+) -> list[FilePatch]:
+    """Plan enabling or disabling named MCP server(s) across discovered JSON config files."""
+    desired = {s.strip(): disable for s in server_names if s.strip()}
+    return plan_server_states(configs, desired)
 
 
 def apply_patches(patches: list[FilePatch], *, backup: bool = True) -> list[tuple[Path, Path | None]]:

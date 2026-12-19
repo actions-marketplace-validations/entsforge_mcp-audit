@@ -25,6 +25,7 @@ jobs:
           import json
           from pathlib import Path
           import tiktoken
+          from mcp_audit.capabilities import summarize_capabilities
           from mcp_audit.discovery import parse_config_file
           from mcp_audit.probe import probe_server
           from mcp_audit.rules import evaluate_probe_results
@@ -63,6 +64,8 @@ jobs:
                       heaviest_tok = est
                       heaviest_name = t.name
               ma101 = [f for f in evaluate_probe_results([res]) if f.rule_id == "MA101"]
+              cap = summarize_capabilities(res.tools)
+              raw_annotated = sum(1 for t in res.tools if isinstance(t.annotations, dict) and bool(t.annotations))
               rows.append({
                   "name": srv.name,
                   "runner": srv.command,
@@ -79,10 +82,19 @@ jobs:
                   "ma101_samples": [f.message for f in ma101[:3]],
                   "tool_errs_100": tool_errs_100,
                   "tool_errs_200": tool_errs_200,
+                  "raw_annotated_tools": raw_annotated,
+                  "cap_annotated_tools": cap.annotated_tools,
+                  "cap_inferred_tools": cap.inferred_tools,
+                  "cap_counts": cap.counts,
+                  "cap_risk_counts": {
+                      "high": sum(1 for t in cap.tools if t.risk == "high"),
+                      "medium": sum(1 for t in cap.tools if t.risk == "medium"),
+                      "low": sum(1 for t in cap.tools if t.risk == "low"),
+                  },
               })
               print(
                   f"{srv.name:<22} OK  tools={len(res.tools):>3}  est={s_est:>6}  "
-                  f"o200k={s_200:>6} ({(s_est-s_200)/s_200:>+5.1%})  cl100k={s_100:>6}  ma101={len(ma101)}"
+                  f"o200k={s_200:>6} ({(s_est-s_200)/s_200:>+5.1%})  ann={raw_annotated:>2}/{len(res.tools):<2}  ma101={len(ma101)}"
               )
 
           Path("benchmark_20_results.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
